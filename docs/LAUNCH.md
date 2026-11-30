@@ -12,8 +12,8 @@ Nothing here has been published. Each step is outward-facing and Matti's call.
       structured output (offline tests only so far).
 - [ ] `npm publish --access public` from `packages/ai-sdk` (the `@twigg` scope already exists,
       `@twigg/sdk` is published there). Check `pnpm pack` contents first: `dist`, README, LICENSE.
-- [ ] Decide the version policy alongside `@twigg/sdk` (it pins `@twigg/sdk@^0.4.0`, which
-      needs Twigg API 0.1.5+).
+- [ ] Decide the version policy alongside `@twigg/sdk` (it pins `@twigg/sdk@^0.5.0`, which
+      needs Twigg API 0.1.7+).
 
 ## 2. Demo
 
