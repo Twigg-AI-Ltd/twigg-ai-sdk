@@ -31,8 +31,11 @@ second commit is the port).
 - **A migration**: `Vote_v2` keys become text with no foreign keys, because message rows no longer
   exist.
 
-**Lost:** edit-message (delete later messages, then regenerate). Twigg chats are append-only, so
-the edit button is removed. The tool-approval flow still runs but is untested; no tool in the
+**Lost at the time:** edit-message (delete later messages, then regenerate), because Twigg chats
+were append-only, so the edit button was removed. API 0.1.7 adds regenerate and edit for the
+latest turn, so the port can get the button back on the last user message only. The template's
+own edit flow calls `setMessages` then `regenerate()`, which would regenerate the old stored
+prompt; it has to switch to `sendMessage({ text, messageId })`. The tool-approval flow still runs but is untested; no tool in the
 template asks for approval.
 
 **Checked end to end** (two guest users, dev server):

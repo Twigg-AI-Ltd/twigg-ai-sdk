@@ -6,6 +6,10 @@ Nothing here has been published. Each step is outward-facing and Matti's call.
 
 - [ ] Create a public GitHub repo (suggested `Twigg-AI-Ltd/twigg-ai-sdk`) and push.
 - [ ] Add CI: `pnpm install && pnpm build && pnpm check` on PRs.
+- [ ] Publish `@twigg/sdk` 0.5.0 first, then remove the `overrides` block from
+      `pnpm-workspace.yaml` (it points `@twigg/sdk` at the local checkout) and reinstall.
+- [ ] Deploy Twigg API 0.1.7, then run the live checks for regenerate, edit, `toolChoice` and
+      structured output (offline tests only so far).
 - [ ] `npm publish --access public` from `packages/ai-sdk` (the `@twigg` scope already exists,
       `@twigg/sdk` is published there). Check `pnpm pack` contents first: `dist`, README, LICENSE.
 - [ ] Decide the version policy alongside `@twigg/sdk` (it pins `@twigg/sdk@^0.4.0`, which

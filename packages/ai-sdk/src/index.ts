@@ -55,6 +55,11 @@ export {
   replyId,
   toUIMessages,
 } from "./history.js";
-export { TwiggLanguageModel, type TwiggChatSettings, type TwiggProviderOptions } from "./language-model.js";
+export {
+  TwiggLanguageModel,
+  turnTrigger,
+  type TwiggChatSettings,
+  type TwiggProviderOptions,
+} from "./language-model.js";
 export { newInput } from "./convert-prompt.js";
 export { resolveModelId } from "./models.js";

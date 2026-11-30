@@ -1,15 +1,25 @@
-import type {
-  LanguageModelV4,
-  LanguageModelV4CallOptions,
-  LanguageModelV4Content,
-  LanguageModelV4FinishReason,
-  LanguageModelV4GenerateResult,
-  LanguageModelV4StreamPart,
-  LanguageModelV4StreamResult,
-  LanguageModelV4Usage,
-  SharedV4Warning,
+import {
+  APICallError,
+  type LanguageModelV4,
+  type LanguageModelV4CallOptions,
+  type LanguageModelV4Content,
+  type LanguageModelV4FinishReason,
+  type LanguageModelV4GenerateResult,
+  type LanguageModelV4StreamPart,
+  type LanguageModelV4StreamResult,
+  type LanguageModelV4Usage,
+  type SharedV4Warning,
 } from "@ai-sdk/provider";
-import type { OpenChatRequest, ReasoningEffort, ResponseStream, Twigg, Usage } from "@twigg/sdk";
+import {
+  type CreateResponseRequest,
+  type HistoryPart,
+  type OpenChatRequest,
+  type ReasoningEffort,
+  type ResponseStream,
+  type Twigg,
+  TwiggError,
+  type Usage,
+} from "@twigg/sdk";
 import { newInput, stepIndex, toTools } from "./convert-prompt.js";
 import { resolveModelId } from "./models.js";
 
@@ -24,18 +34,29 @@ export interface TwiggChatSettings {
   externalId?: string;
   /** How to create the chat when `externalId` names no chat yet (namespace, title, metadata). */
   chat?: OpenChatRequest;
+  /** Overrides the AI SDK's `reasoning` setting. */
   reasoningEffort?: ReasoningEffort;
   /**
    * The id of the UI message this turn answers, such as useChat's last message id. It becomes
    * the idempotency key (with the step number), so a repeated request returns the first answer
    * instead of running a second turn, and it is stored with the prompt so `loadChat` returns the
-   * message under the same id.
+   * message under the same id. With `trigger`, it is checked against the chat's last prompt.
    */
   messageId?: string;
+  /**
+   * Rewind the latest turn before this one runs. `regenerate` deletes the answer to the last
+   * prompt and answers it again; `edit` replaces the last prompt with this call's new message.
+   * Both are destructive and only reach the latest turn. `turnTrigger()` derives this from a
+   * useChat request.
+   */
+  trigger?: "regenerate" | "edit";
 }
 
 /** Per-call overrides, passed as `providerOptions: { twigg: { ... } }`. */
 export type TwiggProviderOptions = TwiggChatSettings;
+
+type Body = CreateResponseRequest;
+type ChatRef = { externalId: string } | { chatId: string };
 
 export class TwiggLanguageModel implements LanguageModelV4 {
   readonly specificationVersion = "v4";
@@ -49,10 +70,21 @@ export class TwiggLanguageModel implements LanguageModelV4 {
   ) {}
 
   private async start(options: LanguageModelV4CallOptions) {
-    const overrides = (options.providerOptions?.twigg ?? {}) as TwiggProviderOptions;
-    const target = { ...this.settings, ...overrides };
-    const warnings: SharedV4Warning[] = [];
+    const target = {
+      ...this.settings,
+      ...((options.providerOptions?.twigg ?? {}) as TwiggProviderOptions),
+    };
+    const ref: ChatRef | undefined = target.externalId
+      ? { externalId: target.externalId }
+      : target.chatId
+        ? { chatId: target.chatId }
+        : undefined;
+    if (!ref)
+      throw new Error(
+        "Twigg: say which chat this turn belongs to, e.g. twigg(model, { externalId: chatId }).",
+      );
 
+    const warnings: SharedV4Warning[] = [];
     const { input, system, warnings: inputWarnings } = newInput(options.prompt, {
       messageId: target.messageId,
     });
@@ -67,56 +99,89 @@ export class TwiggLanguageModel implements LanguageModelV4 {
       stopSequences: options.stopSequences,
       presencePenalty: options.presencePenalty,
       frequencyPenalty: options.frequencyPenalty,
-      responseFormat: options.responseFormat?.type === "json" ? options.responseFormat : undefined,
     }))
       if (value !== undefined) warnings.push({ type: "unsupported", feature });
-    if (options.toolChoice && options.toolChoice.type !== "auto")
-      warnings.push({ type: "unsupported", feature: "toolChoice", details: options.toolChoice.type });
 
-    if (input.length === 0)
-      throw new Error("Twigg: nothing new to send. The prompt ends with an assistant message.");
-
-    const model = await resolveModelId(this.modelId, this.client());
-    const body = {
-      model,
-      ...(target.messageId
-        ? { idempotency_key: idempotencyKey(target.messageId, stepIndex(options.prompt)) }
-        : {}),
+    const body: Body = {
+      model: await resolveModelId(this.modelId, this.client()),
       input,
       ...(system ? { system } : {}),
       ...(tools ? { tools } : {}),
       ...(options.maxOutputTokens ? { max_tokens: options.maxOutputTokens } : {}),
-      ...(target.reasoningEffort ? { reasoning_effort: target.reasoningEffort } : {}),
+      ...reasoning(target.reasoningEffort, options.reasoning),
+      ...toolChoice(options.toolChoice, tools !== undefined),
+      ...responseFormat(options.responseFormat, warnings),
     };
-    const streamOptions = { signal: options.abortSignal, abortRun: true };
 
-    let stream: ResponseStream;
-    if (target.externalId) {
-      stream = this.client().responses.createByExternalId(
-        target.externalId,
-        { ...body, ...(target.chat ? { chat: target.chat } : {}) },
-        streamOptions,
-      );
-    } else if (target.chatId) {
-      stream = this.client().responses.create(target.chatId, body, streamOptions);
+    if (target.trigger) {
+      const prompt = await this.lastPrompt(ref);
+      const stored = (prompt?.client_data as { messageId?: string } | null | undefined)?.messageId;
+      if (!prompt || (target.messageId && stored && stored !== target.messageId))
+        throw rewindError(body, prompt ? "stale" : "empty");
+      body.trigger = target.trigger;
+      body.message_id = prompt.id;
+      // Regenerate answers the stored prompt again; edit sends the new one in its place.
+      if (target.trigger === "regenerate") body.input = [];
+      // No idempotency key: regenerating the same message twice must run twice.
     } else {
-      throw new Error("Twigg: pass `chatId` or `externalId`, in settings or providerOptions.twigg.");
+      if (input.length === 0)
+        throw new Error("Twigg: nothing new to send. The prompt ends with an assistant message.");
+      if (target.messageId)
+        body.idempotency_key = idempotencyKey(ref, target.messageId, stepIndex(options.prompt));
     }
+
+    const streamOptions = { signal: options.abortSignal, abortRun: true };
+    const stream: ResponseStream =
+      "externalId" in ref
+        ? this.client().responses.createByExternalId(
+            ref.externalId,
+            { ...body, ...(target.chat ? { chat: target.chat } : {}) },
+            streamOptions,
+          )
+        : this.client().responses.create(ref.chatId, body, streamOptions);
     return { stream, warnings, body };
+  }
+
+  /** The chat's last prompt, newest first through history, with the UI id it was sent with. */
+  private async lastPrompt(ref: ChatRef): Promise<HistoryPart | undefined> {
+    const query = { include_client_data: true, limit: 50 } as const;
+    const pages =
+      "externalId" in ref
+        ? this.client().chats.historyByExternalId(ref.externalId, query)
+        : this.client().chats.history(ref.chatId, query);
+    try {
+      for await (const part of pages) if (part.part.type === "prompt") return part;
+    } catch (error) {
+      if (error instanceof TwiggError && error.status === 404) return undefined;
+      throw error;
+    }
+    return undefined;
   }
 
   async doStream(options: LanguageModelV4CallOptions): Promise<LanguageModelV4StreamResult> {
     const { stream, warnings, body } = await this.start(options);
+    // Submitting before returning turns a refused request (bad key, low balance, a stale
+    // rewind) into a thrown APICallError, which the AI SDK retries or reports as usual.
+    const runId = await stream.runId.catch((error) => {
+      throw toApiError(error, body);
+    });
     const includeRaw = options.includeRawChunks;
 
     const parts = new ReadableStream<LanguageModelV4StreamPart>({
       async start(controller) {
-        controller.enqueue({ type: "stream-start", warnings });
+        // Twigg sends its warnings before any content, so stream-start waits for them.
+        const notices: Notice[] = [];
+        let started = false;
+        let chatId: string | undefined;
+        const begin = () => {
+          if (started) return;
+          started = true;
+          controller.enqueue({ type: "stream-start", warnings });
+          controller.enqueue({ type: "response-metadata", id: runId, modelId: body.model });
+        };
+
         let open: { kind: string; id: string; toolName?: string; input: string } | undefined;
         let n = 0;
-        let runId: string | undefined;
-        let chatId: string | undefined;
-
         const close = () => {
           if (!open) return;
           if (open.kind === "text" || open.kind === "refusal")
@@ -137,19 +202,27 @@ export class TwiggLanguageModel implements LanguageModelV4 {
 
         try {
           for await (const event of stream) {
+            if (event.event === "run") {
+              chatId = event.data.chat_id;
+              continue;
+            }
+            if (event.event === "config_warnings" || event.event === "translation_warnings") {
+              for (const w of event.data.warnings) sortWarning(w, warnings, notices);
+              continue;
+            }
+            begin();
             if (includeRaw) controller.enqueue({ type: "raw", rawValue: event });
             switch (event.event) {
-              case "run":
-                runId = event.data.run_id;
-                chatId = event.data.chat_id;
-                controller.enqueue({ type: "response-metadata", id: runId, modelId: body.model });
-                break;
               case "block_start": {
                 close();
                 const d = event.data;
                 if (d.kind === "tool_call") {
                   open = { kind: d.kind, id: d.tool_use_id, toolName: d.tool_name, input: "" };
-                  controller.enqueue({ type: "tool-input-start", id: d.tool_use_id, toolName: d.tool_name });
+                  controller.enqueue({
+                    type: "tool-input-start",
+                    id: d.tool_use_id,
+                    toolName: d.tool_name,
+                  });
                 } else {
                   open = { kind: d.kind, id: String(n++), input: "" };
                   controller.enqueue({
@@ -183,12 +256,13 @@ export class TwiggLanguageModel implements LanguageModelV4 {
                   finishReason: toFinish(event.data.stop_reason),
                   providerMetadata: {
                     twigg: {
-                      runId: runId ?? null,
+                      runId,
                       chatId: chatId ?? null,
                       cost: event.data.cost,
                       costCurrency: event.data.cost_currency,
                       modelServed: event.data.model_served,
                       compacted: event.data.compaction != null,
+                      notices,
                     },
                   },
                 });
@@ -245,14 +319,13 @@ export class TwiggLanguageModel implements LanguageModelV4 {
                   },
                 });
                 break;
-              default:
-                // config_warnings, translation_warnings: nothing to map.
-                break;
             }
           }
         } catch (error) {
-          controller.enqueue({ type: "error", error });
+          begin();
+          controller.enqueue({ type: "error", error: toApiError(error, body) });
         }
+        begin();
         controller.close();
       },
     });
@@ -262,7 +335,9 @@ export class TwiggLanguageModel implements LanguageModelV4 {
 
   async doGenerate(options: LanguageModelV4CallOptions): Promise<LanguageModelV4GenerateResult> {
     const { stream, warnings, body } = await this.start(options);
-    const r = await stream.final();
+    const r = await stream.final().catch((error) => {
+      throw toApiError(error, body);
+    });
     const content: LanguageModelV4Content[] = r.blocks.map((block) =>
       block.type === "tool_call"
         ? {
@@ -275,6 +350,8 @@ export class TwiggLanguageModel implements LanguageModelV4 {
           ? { type: "reasoning", text: block.text }
           : { type: "text", text: block.text },
     );
+    const notices: Notice[] = [];
+    for (const w of r.warnings) sortWarning(w, warnings, notices);
     return {
       content,
       finishReason: toFinish(r.stopReason),
@@ -283,15 +360,196 @@ export class TwiggLanguageModel implements LanguageModelV4 {
       request: { body },
       response: { id: r.runId, modelId: body.model },
       providerMetadata: {
-        twigg: { runId: r.runId, chatId: r.chatId, cost: r.cost, costCurrency: r.costCurrency },
+        twigg: {
+          runId: r.runId,
+          chatId: r.chatId,
+          cost: r.cost,
+          costCurrency: r.costCurrency,
+          notices,
+        },
       },
     };
   }
 }
 
-/** Keys allow letters, digits and -._~ and are at most 128 characters. */
-function idempotencyKey(messageId: string, step: number): string {
-  return `${messageId.replace(/[^A-Za-z0-9._~-]/g, "_").slice(0, 100)}-${step}`;
+/** Which Twigg rewind a useChat request asks for, from the `trigger` and `messageId` it sends. */
+export function turnTrigger(request: {
+  trigger?: string;
+  messageId?: string | null;
+}): "regenerate" | "edit" | undefined {
+  if (request.trigger === "regenerate-message") return "regenerate";
+  // sendMessage({ text, messageId }) replaces that message: an edit.
+  if (request.trigger === "submit-message" && request.messageId) return "edit";
+  return undefined;
+}
+
+const EFFORT: Record<string, ReasoningEffort | undefined> = {
+  none: "off",
+  minimal: "low",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "x_high",
+  max: "max",
+};
+
+function reasoning(
+  override: ReasoningEffort | undefined,
+  setting: LanguageModelV4CallOptions["reasoning"],
+): Pick<Body, "reasoning_effort"> {
+  const effort = override ?? (setting ? EFFORT[setting] : undefined);
+  return effort ? { reasoning_effort: effort } : {};
+}
+
+function toolChoice(
+  choice: LanguageModelV4CallOptions["toolChoice"],
+  hasTools: boolean,
+): Pick<Body, "tool_choice"> {
+  if (!choice || choice.type === "auto") return {};
+  if (choice.type === "none") return hasTools ? { tool_choice: "none" } : {};
+  if (choice.type === "required") return { tool_choice: "required" };
+  return { tool_choice: { type: "tool", name: choice.toolName } };
+}
+
+function responseFormat(
+  format: LanguageModelV4CallOptions["responseFormat"],
+  warnings: SharedV4Warning[],
+): Pick<Body, "response_format"> {
+  if (format?.type !== "json") return {};
+  const schema = format.schema as { type?: unknown } | undefined;
+  if (!schema || schema.type !== "object") {
+    warnings.push({
+      type: "unsupported",
+      feature: "responseFormat",
+      details: schema
+        ? "Twigg needs a JSON schema whose root is an object; the answer is free text."
+        : "Twigg needs a JSON schema for JSON output; the answer is free text.",
+    });
+    return {};
+  }
+  return {
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: (format.name ?? "response").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64),
+        schema: format.schema as Record<string, unknown>,
+        ...(format.description ? { description: format.description } : {}),
+      },
+    },
+  };
+}
+
+type Notice = { code: string; [key: string]: string | number | boolean | null };
+
+/**
+ * Twigg reports two kinds of warnings. Ones about something this request asked for (structured
+ * output, tool choice, reasoning, media, tool fields) become AI SDK warnings, which the AI SDK
+ * logs. The rest are notices about routine work, such as reasoning stripped on a model switch or
+ * the model a router chose; they go to `providerMetadata.twigg.notices` instead of the console.
+ */
+const REQUEST_WARNINGS = new Set([
+  "structured_output_unsupported",
+  "tool_choice_downgraded",
+  "reasoning_cannot_be_disabled",
+  "reasoning_effort_clamped",
+  "reasoning_not_supported",
+  "media_limit_exceeded",
+  "media_unsupported",
+  "tool_field_dropped",
+]);
+
+function sortWarning(
+  w: { code: string; [key: string]: unknown },
+  warnings: SharedV4Warning[],
+  notices: Notice[],
+) {
+  if (REQUEST_WARNINGS.has(w.code)) {
+    warnings.push(toWarning(w));
+    return;
+  }
+  const { source: _source, ...rest } = w;
+  notices.push(JSON.parse(JSON.stringify(rest)) as Notice);
+}
+
+function toWarning(w: { code: string; source?: string; [key: string]: unknown }): SharedV4Warning {
+  const model = typeof w.model === "string" ? w.model : "this model";
+  switch (w.code) {
+    case "structured_output_unsupported":
+      return {
+        type: "unsupported",
+        feature: "responseFormat",
+        details: `${model} has no structured outputs, so the answer is free text.`,
+      };
+    case "tool_choice_downgraded":
+      return {
+        type: "compatibility",
+        feature: "toolChoice",
+        details: `${model} cannot be forced to call a tool; the turn ran with toolChoice "auto".`,
+      };
+    default: {
+      const { code, source: _source, ...rest } = w;
+      return { type: "other", message: `Twigg ${code}: ${JSON.stringify(rest)}` };
+    }
+  }
+}
+
+function rewindError(body: Body, why: "stale" | "empty"): APICallError {
+  return new APICallError({
+    message:
+      why === "empty"
+        ? "Twigg: this chat has no message to regenerate or edit."
+        : "Twigg can only regenerate or edit the latest message, and this one is not it. " +
+          "Offer those actions on the last message only, or reload the chat with loadChat().",
+    url: "twigg:rewind",
+    requestBodyValues: body,
+    statusCode: 422,
+    isRetryable: false,
+    data: { code: "rewind_not_latest" },
+  });
+}
+
+/** Twigg's errors as the AI SDK's, so retries, onError and UI error states behave as usual. */
+function toApiError(error: unknown, body: Body): unknown {
+  if (!(error instanceof TwiggError) || error instanceof APICallError) return error;
+  const status = error.status;
+  const message =
+    error.code === "rewind_not_latest"
+      ? rewindError(body, "stale").message
+      : `Twigg: ${error.message}${error.hint ? ` ${error.hint}` : ""}`;
+  return new APICallError({
+    message,
+    url: "https://api.twigg.ai/api/v1/.../responses",
+    requestBodyValues: body,
+    statusCode: status,
+    isRetryable:
+      status === undefined ||
+      status === 429 ||
+      status >= 500 ||
+      error.code === "chat_busy",
+    data: { code: error.code, hint: error.hint, details: error.details },
+    cause: error,
+  });
+}
+
+/**
+ * Idempotency keys are scoped to the whole organisation, so the chat is part of the key: two
+ * chats can hold a message with the same UI id. Keys allow letters, digits and -._~ and are at
+ * most 128 characters.
+ */
+function idempotencyKey(ref: ChatRef, messageId: string, step: number): string {
+  const chat = "externalId" in ref ? `x:${ref.externalId}` : `c:${ref.chatId}`;
+  const id = messageId.replace(/[^A-Za-z0-9._~-]/g, "_").slice(0, 80);
+  return `${id}-${step}.${fnv1a(chat)}`;
+}
+
+/** A short, stable hash (64-bit FNV-1a, hex), with no runtime dependencies. */
+function fnv1a(text: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(text)) {
+    hash ^= BigInt(byte);
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 function toUsage(u: Usage): LanguageModelV4Usage {

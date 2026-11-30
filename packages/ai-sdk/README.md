@@ -21,6 +21,9 @@ npm install @twigg/ai-sdk ai
 
 Set `TWIGG_API_KEY` in your environment. Keys are at [twigg.ai](https://twigg.ai).
 
+Regenerate and edit, `toolChoice` and structured output need Twigg API 0.1.7 or later (through
+`@twigg/sdk` 0.5).
+
 ## Server route
 
 ```ts
@@ -169,11 +172,33 @@ When Twigg summarises earlier messages before a turn, the answer carries a `cust
 if (part.type === "custom" && part.kind === "twigg.compacting") return <Status>Summarising earlier messages…</Status>;
 ```
 
+## Regenerate and edit
+
+The latest turn can be regenerated or edited. Pass useChat's `trigger` and `messageId` through to
+the route, and let `turnTrigger()` read them:
+
+```ts
+// client
+prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+  body: { id, message: messages.at(-1), trigger, messageId, ...body },
+}),
+
+// route
+const { id, message, trigger, messageId } = await req.json();
+model: twigg(model, { externalId: id, messageId: message.id, trigger: turnTrigger({ trigger, messageId }) }),
+```
+
+`regenerate()` answers the last prompt again; `sendMessage({ text, messageId })` on the last user
+message replaces it. Both are destructive on Twigg: the old answer, and for an edit the old prompt,
+are deleted. Only the latest turn can be rewound, so **offer these actions on the last messages
+only**. For an older message the call fails with an `APICallError` (status 422) before anything is
+sent; reload the chat with `loadChat` if the screen got out of step.
+
 ## Twigg holds the conversation
 
-Twigg is the source of truth for the conversation. Changing `messages` on the client
-(`setMessages`, editing a message, deleting one) does not change what Twigg stores, and the next
-turn still sees the full stored history. Chats are append-only today.
+Twigg is the source of truth. Changing `messages` on the client (`setMessages`, deleting a
+message) does not change what Twigg stores, and the next turn still sees the stored history.
+Regenerate and edit are the only ways to change it.
 
 ## Tools
 
@@ -181,15 +206,51 @@ Tools work as usual, with `execute` on the server or `addToolOutput` on the clie
 tool loop each step sends Twigg only the tool results, and the calls and results are stored
 with the chat, so `loadChat` returns them as tool parts.
 
+`toolChoice` is passed through (`auto`, `none`, `required`, or a named tool). Claude models cannot
+be forced to call a tool, so Twigg runs those turns as `auto` and the call carries a
+`toolChoice` warning. If the model then answers in text, the AI SDK throws its usual
+`ToolChoiceViolationError`, as it would for any provider that ignored the choice.
+
+## Structured output
+
+`Output.object()`, `Output.array()` and the other schema outputs use each model's native
+structured outputs through Twigg. The JSON streams as ordinary text, and the AI SDK parses and
+validates it as usual:
+
+```ts
+const { output } = await generateText({
+  model: twigg("gpt-6-luna", { externalId: id }),
+  output: Output.object({ schema: z.object({ name: z.string(), age: z.number() }) }),
+  prompt: "Invent a person",
+});
+```
+
+A model without structured outputs answers in free text and the call carries a `responseFormat`
+warning. Twigg needs a schema whose root is an object; JSON mode with no schema is reported as
+unsupported.
+
+## Reasoning
+
+The AI SDK's `reasoning` setting (`"low"`, `"high"`, `"xhigh"`, ...) maps to Twigg's reasoning
+effort; the `reasoningEffort` provider option overrides it.
+
+## Warnings, notices and errors
+
+- **Warnings.** When a model cannot honour something the call asked for (structured output, a
+  forced tool, a reasoning level, an attachment), the AI SDK gets a standard warning.
+- **Notices.** Routine notes from Twigg, such as reasoning stripped on a model switch or the model
+  a router chose, go to `providerMetadata.twigg.notices` instead of the warning log.
+- **Errors** are the AI SDK's `APICallError`, with Twigg's `code`, `hint` and `details` in
+  `data`. Rate limits, busy chats and server errors are marked retryable; a bad key or a low
+  balance is not.
+
 ## Not supported yet
 
-- **Regenerate and edit.** Twigg chats are append-only, so `regenerate()` and editing a past
-  message cannot replace what came after. Hide those controls for now.
+- **Rewinding older turns.** Only the latest turn can be regenerated or edited (see above).
 - **One-off calls.** A Twigg model is bound to a chat. For calls with no conversation (titles,
   classification), use any other provider.
-- **Sampling settings.** `temperature`, `topP`, `seed`, `stopSequences` and JSON
-  `responseFormat` are not part of the Twigg API. They are reported as warnings and ignored.
-- **`toolChoice`** other than `auto`. Also reported as a warning.
+- **Sampling settings.** `temperature`, `topP`, `topK`, `seed`, `stopSequences` and the penalties
+  are not part of the Twigg API. They are reported as warnings and ignored.
 - **Attachments in `loadChat`.** Images are sent to the model and stored, but `loadChat`
   returns the text of past messages only.
 - **Message metadata on reload.** Metadata you attach while streaming, such as the model or

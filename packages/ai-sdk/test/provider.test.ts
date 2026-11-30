@@ -222,10 +222,18 @@ describe("gaps", () => {
       ],
     });
     expect(requests[0].body).toMatchObject({
-      idempotency_key: "msg-1-0",
+      idempotency_key: expect.stringMatching(/^msg-1-0\.[0-9a-f]{16}$/),
       input: [{ type: "prompt", text: "hi", client_data: { messageId: "msg-1" } }],
     });
-    expect(requests[1].body?.idempotency_key).toBe("msg_1__-1");
+    expect(requests[1].body?.idempotency_key).toMatch(/^msg_1__-1\.[0-9a-f]{16}$/);
+    // The same message id in another chat gets a different key.
+    expect(requests[0].body?.idempotency_key).not.toBe(
+      (await (async () => {
+        const other = fakeApi("text-only");
+        await generateText({ model: other.twigg("x", { externalId: "d", messageId: "msg-1" }), messages: [{ role: "user", content: "hi" }] });
+        return other.requests[0].body?.idempotency_key;
+      })()),
+    );
   });
 
   it("surfaces compaction as a custom part", async () => {

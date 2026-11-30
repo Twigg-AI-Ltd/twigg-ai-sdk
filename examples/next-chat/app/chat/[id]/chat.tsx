@@ -16,14 +16,18 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
     initialMessages.findLast((m) => m.metadata?.model)?.metadata?.model ?? DEFAULT_MODEL,
   );
 
-  const { messages, sendMessage, status, stop, error } = useChat<ChatMessage>({
+  // The id of the user message being edited, while the composer holds its new text.
+  const [editing, setEditing] = useState<string | undefined>();
+
+  const { messages, sendMessage, regenerate, status, stop, error } = useChat<ChatMessage>({
     id,
     messages: initialMessages,
     transport: new DefaultChatTransport({
       api: "/api/chat",
       // Twigg holds the history, so send only the new message.
-      prepareSendMessagesRequest: ({ id, messages, body }) => ({
-        body: { id, message: messages.at(-1), model: body?.model },
+      // trigger and messageId tell the route about a regenerate or an edit.
+      prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+        body: { id, message: messages.at(-1), model: body?.model, trigger, messageId },
       }),
     }),
     onFinish: () => router.refresh(), // update the sidebar title
@@ -31,6 +35,9 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
 
   useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [messages]);
   const busy = status === "submitted" || status === "streaming";
+  // Twigg can rewind only the latest turn, so the actions go on the last messages only.
+  const lastUser = messages.findLast((m) => m.role === "user")?.id;
+  const lastAssistant = messages.at(-1)?.role === "assistant" ? messages.at(-1)?.id : undefined;
 
   return (
     <main className="chat">
@@ -80,6 +87,23 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
                 {m.metadata.cost ? ` · $${m.metadata.cost.toFixed(5)}` : ""}
               </div>
             )}
+            {!busy && m.id === lastAssistant && (
+              <button type="button" className="action" onClick={() => regenerate({ body: { model } })}>
+                Regenerate
+              </button>
+            )}
+            {!busy && m.id === lastUser && editing !== m.id && (
+              <button
+                type="button"
+                className="action"
+                onClick={() => {
+                  setEditing(m.id);
+                  setInput(m.parts.map((p) => (p.type === "text" ? p.text : "")).join(""));
+                }}
+              >
+                Edit
+              </button>
+            )}
           </div>
         ))}
         {error && <div className="error">{error.message}</div>}
@@ -91,7 +115,9 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
         onSubmit={(e) => {
           e.preventDefault();
           if (!input.trim() || busy) return;
-          sendMessage({ text: input, files }, { body: { model } });
+          // With messageId, useChat replaces that message and drops what came after it.
+          sendMessage({ text: input, files, messageId: editing }, { body: { model } });
+          setEditing(undefined);
           setInput("");
           setFiles(undefined);
           if (fileRef.current) fileRef.current.value = "";
@@ -108,7 +134,7 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
           className="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask anything, or try: is it warmer in Oslo or Rome?"
+          placeholder={editing ? "Edit your last message" : "Ask anything, or try: is it warmer in Oslo or Rome?"}
           autoFocus
         />
         <label className="attach" title="Attach an image">
