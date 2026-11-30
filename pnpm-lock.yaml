@@ -163,7 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@twigg/sdk': link:../sdk/typescript/packages/sdk
+  '@twigg/sdk': file:../sdk/typescript/packages/sdk
 
 importers:
 
@@ -212,8 +212,8 @@ importers:
   examples/next-chat-sdk:
     dependencies:
       '@twigg/sdk':
-        specifier: link:../../../sdk/typescript/packages/sdk
-        version: link:../../../sdk/typescript/packages/sdk
+        specifier: file:../../../sdk/typescript/packages/sdk
+        version: file:../sdk/typescript/packages/sdk
       next:
         specifier: 16.4.6
         version: 16.4.6(@types/node@22.20.7)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -252,8 +252,8 @@ importers:
         specifier: ^5.0.0
         version: 5.0.86(zod@4.6.7)
       '@twigg/sdk':
-        specifier: link:../../../sdk/typescript/packages/sdk
-        version: link:../../../sdk/typescript/packages/sdk
+        specifier: file:../../../sdk/typescript/packages/sdk
+        version: file:../sdk/typescript/packages/sdk
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -831,6 +831,10 @@ packages:
 
   '@swc/helpers@0.5.23':
     resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
+
+  '@twigg/sdk@file:../sdk/typescript/packages/sdk':
+    resolution: {directory: ../sdk/typescript/packages/sdk, type: directory}
+    engines: {node: '>=22.13'}
 
   '@types/chai@5.2.3':
     resolution: {integrity: sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA==}
@@ -1607,6 +1611,8 @@ snapshots:
   '@swc/helpers@0.5.23':
     dependencies:
       tslib: 2.9.1
+
+  '@twigg/sdk@file:../sdk/typescript/packages/sdk': {}
 
   '@types/chai@5.2.3':
     dependencies:
