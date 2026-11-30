@@ -112,17 +112,68 @@ no trimming when a chat outgrows the context window.
 twigg(modelId, {
   externalId: "your-chat-id",   // or chatId: Twigg's own id
   chat: { namespace: "acme/user-42", title: "Billing question" }, // used when the chat is created
+  messageId: message.id,        // useChat's message id: dedupes retries, keeps ids stable
   reasoningEffort: "low",        // off | low | medium | high | x_high | max
 });
 ```
 
 Any of these can be overridden per call with `providerOptions: { twigg: { ... } }`.
 
+`modelId` is a Twigg catalogue name (`claude-sonnet-5-5`, `gpt-6-luna`, `fireworks/kimi-k3`; see
+`await twigg.models()`). Gateway-style ids for first-party models, such as
+`anthropic/claude-sonnet-5.5` or `google/gemini-3.1-flash-lite`, are matched to the catalogue
+for you.
+
 `createTwigg({ apiKey, baseURL, ... })` makes a provider with its own client. `twigg.client` is
-the underlying [`@twigg/sdk`](https://www.npmjs.com/package/@twigg/sdk) client, for listing
-chats, importing history, usage reports and namespace configuration.
+the underlying [`@twigg/sdk`](https://www.npmjs.com/package/@twigg/sdk) client, for importing
+history, usage reports and namespace configuration.
 
 Each step's `providerMetadata.twigg` carries `runId`, `chatId`, `cost` and `costCurrency`.
+
+## Users and chat lists
+
+Put each user's chats in their own namespace, and check it when reading, since chat ids usually
+come from the URL:
+
+```ts
+import { namespace, twigg } from "@twigg/ai-sdk";
+
+const ns = namespace("users", session.user.id);            // "users/<id>", cleaned to valid characters
+
+twigg(model, { externalId: id, chat: { namespace: ns } }); // Twigg refuses writes from another namespace
+await twigg.loadChat(id, { namespace: ns });               // [] for someone else's chat
+await twigg.listChats({ namespace: ns, limit: 30 });       // for the sidebar, newest first
+```
+
+## Stable message ids
+
+Pass `messageId: message.id` and give the answer a matching id when streaming:
+
+```ts
+import { replyId } from "@twigg/ai-sdk";
+
+toUIMessageStream({ stream: result.stream, generateMessageId: () => replyId(message.id) });
+```
+
+`loadChat` then returns every message under the id it streamed with, so anything you key by
+message id (votes, feedback, bookmarks) survives a reload. The same `messageId` is the request's
+idempotency key: a retried or duplicated request returns the first answer instead of running a
+second turn.
+
+## Compaction
+
+When Twigg summarises earlier messages before a turn, the answer carries a `custom` part with
+`kind: "twigg.compacting"`. Render it as a status line if you want one:
+
+```tsx
+if (part.type === "custom" && part.kind === "twigg.compacting") return <Status>Summarising earlier messages…</Status>;
+```
+
+## Twigg holds the conversation
+
+Twigg is the source of truth for the conversation. Changing `messages` on the client
+(`setMessages`, editing a message, deleting one) does not change what Twigg stores, and the next
+turn still sees the full stored history. Chats are append-only today.
 
 ## Tools
 
@@ -132,8 +183,10 @@ with the chat, so `loadChat` returns them as tool parts.
 
 ## Not supported yet
 
-- **Regenerate.** `regenerate()` resends the prompt as a new turn instead of replacing the
-  last answer.
+- **Regenerate and edit.** Twigg chats are append-only, so `regenerate()` and editing a past
+  message cannot replace what came after. Hide those controls for now.
+- **One-off calls.** A Twigg model is bound to a chat. For calls with no conversation (titles,
+  classification), use any other provider.
 - **Sampling settings.** `temperature`, `topP`, `seed`, `stopSequences` and JSON
   `responseFormat` are not part of the Twigg API. They are reported as warnings and ignored.
 - **`toolChoice`** other than `auto`. Also reported as a warning.

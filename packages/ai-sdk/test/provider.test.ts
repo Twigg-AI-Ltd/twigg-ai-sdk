@@ -166,10 +166,11 @@ describe("toUIMessages", () => {
     ]);
   });
 
-  it("uses the client's message id when one was stored", () => {
+  it("uses the client's message id when one was stored, and derives the reply's", () => {
     const p = part(1, "user", { type: "prompt", text: "hi" });
     (p as { client_data?: unknown }).client_data = { messageId: "ui-1" };
-    expect(toUIMessages([p])[0].id).toBe("ui-1");
+    const messages = toUIMessages([p, part(2, "assistant", { type: "message", text: "hello" })]);
+    expect(messages.map((m) => m.id)).toEqual(["ui-1", "ui-1-reply"]);
   });
 });
 

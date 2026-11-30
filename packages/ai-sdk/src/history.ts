@@ -96,13 +96,23 @@ export function namespace(...parts: string[]): string {
     .join("/");
 }
 
+/**
+ * The id of the assistant message answering the user message `messageId`. Pass
+ * `generateMessageId: () => replyId(message.id)` to `toUIMessageStream` so a streamed answer has
+ * the id `loadChat` will give it later, and anything keyed by message id (votes, feedback)
+ * survives a reload.
+ */
+export const replyId = (messageId: string) => `${messageId}-reply`;
+
 export function toUIMessages(history: HistoryPart[]): UIMessage[] {
   const messages: UIMessage[] = [];
   let assistant: UIMessage | undefined;
+  let lastUserId: string | undefined;
   const calls = new Map<string, Extract<Part, { toolCallId: string }>>();
 
-  const assistantMessage = (id: string) => {
+  const assistantMessage = (partId: string) => {
     if (!assistant) {
+      const id = lastUserId ? replyId(lastUserId) : partId;
       assistant = { id, role: "assistant", parts: [{ type: "step-start" }] };
       messages.push(assistant);
     }
@@ -115,6 +125,7 @@ export function toUIMessages(history: HistoryPart[]): UIMessage[] {
       case "prompt": {
         assistant = undefined;
         const clientId = (h.client_data as { messageId?: string } | null | undefined)?.messageId;
+        lastUserId = clientId;
         messages.push({ id: clientId ?? h.id, role: "user", parts: [{ type: "text", text: p.text ?? "" }] });
         break;
       }
