@@ -7,10 +7,11 @@ Run on 2026-11-30 against the production Twigg API. Line counts exclude blank li
 `vercel/chatbot` (upstream a8989b5: AI SDK 7, Next 16, Postgres, Redis, Blob, Auth.js) is the
 template most AI SDK developers know. The port moves conversations onto Twigg through
 `@twigg/ai-sdk` and leaves everything else alone. Working copy:
-`~/projects/scratch/vercel-compare/chatbot-twigg` (local git; the base commit is upstream, the
-second commit is the port).
+`~/projects/scratch/vercel-compare/chatbot-twigg` (local git; the base commit is upstream, then
+the port, then editing brought back on API 0.1.7).
 
-**Diff: 18 files, +252 / −756, net −504 lines.**
+**Diff against upstream: +278 / −722, net −444 lines**, with every upstream feature kept except
+editing older messages. (Before editing came back: +252 / −756, net −504.)
 
 | Removed | Replaced by |
 | --- | --- |
@@ -31,12 +32,12 @@ second commit is the port).
 - **A migration**: `Vote_v2` keys become text with no foreign keys, because message rows no longer
   exist.
 
-**Lost at the time:** edit-message (delete later messages, then regenerate), because Twigg chats
-were append-only, so the edit button was removed. API 0.1.7 adds regenerate and edit for the
-latest turn, so the port can get the button back on the last user message only. The template's
-own edit flow calls `setMessages` then `regenerate()`, which would regenerate the old stored
-prompt; it has to switch to `sendMessage({ text, messageId })`. The tool-approval flow still runs but is untested; no tool in the
-template asks for approval.
+**Changed:** editing works on the last user message only (Twigg rewinds the latest turn). The
+template's own edit flow called `setMessages` then `regenerate()`, which on Twigg would answer the
+old stored prompt again, so it now uses useChat's native `sendMessage({ text, messageId })`, and
+the route passes useChat's `trigger` and `messageId` through `turnTrigger()`. Not yet checked
+live: needs API 0.1.7 in production. The tool-approval flow still runs but is untested; no tool
+in the template asks for approval.
 
 **Checked end to end** (two guest users, dev server):
 - Claude Haiku called the template's real weather tool.
