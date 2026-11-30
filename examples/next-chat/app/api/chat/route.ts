@@ -7,7 +7,7 @@ import {
   toUIMessageStream,
 } from "ai";
 import { type ChatMessage, MODELS } from "@/lib/models";
-import { NAMESPACE, tools } from "@/lib/server";
+import { tools, userNamespace } from "@/lib/server";
 
 export const maxDuration = 60;
 
@@ -21,14 +21,14 @@ export async function POST(req: Request) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return new Response("bad chat id", { status: 400 });
   if (!MODELS.some((m) => m.id === model)) return new Response("unknown model", { status: 400 });
 
-  // In a real app, scope the id to the signed-in user, e.g. `${userId}:${id}`.
-  const firstText = message.parts.find((p) => p.type === "text")?.text.trim().slice(0, 50);
+  const title = message.parts.find((p) => p.type === "text")?.text.trim().slice(0, 50);
 
   const result = streamText({
-    // useChat's id is the Twigg external id: the chat is created on its first message.
     model: twigg(model, {
-      externalId: id,
-      chat: { namespace: NAMESPACE, ...(firstText ? { title: firstText } : {}) },
+      externalId: id, // useChat's id; the chat is created on its first message
+      // Twigg refuses to write to an existing chat from another namespace.
+      chat: { namespace: await userNamespace(), ...(title ? { title } : {}) },
+      messageId: message.id, // a repeated request returns the first answer
     }),
     system: "You are a helpful assistant. Keep answers short.",
     messages: await convertToModelMessages([message], { tools }),
@@ -43,8 +43,8 @@ export async function POST(req: Request) {
       originalMessages: [message],
       messageMetadata: ({ part }) => {
         if (part.type === "finish-step") {
-          const twiggMeta = part.providerMetadata?.twigg as { cost?: string | null } | undefined;
-          cost += Number(twiggMeta?.cost ?? 0);
+          const meta = part.providerMetadata?.twigg as { cost?: string | null } | undefined;
+          cost += Number(meta?.cost ?? 0);
         }
         if (part.type === "start") return { model };
         if (part.type === "finish") return { model, cost };

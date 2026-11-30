@@ -1,8 +1,15 @@
+import "server-only";
+import { namespace } from "@twigg/ai-sdk";
 import { type InferUITools, tool } from "ai";
+import { cookies } from "next/headers";
 import { z } from "zod";
 
-/** Every chat this app makes lives under one Twigg namespace, so the sidebar can list them. */
-export const NAMESPACE = process.env.TWIGG_NAMESPACE ?? "next-chat-demo";
+/** This visitor's namespace. Their chats are created, listed and read only inside it. */
+export async function userNamespace(): Promise<string> {
+  const uid = (await cookies()).get("uid")?.value;
+  if (!uid) throw new Error("no uid cookie; proxy.ts sets it");
+  return namespace(process.env.TWIGG_NAMESPACE ?? "next-chat-demo", "u", uid);
+}
 
 export const tools = {
   weather: tool({

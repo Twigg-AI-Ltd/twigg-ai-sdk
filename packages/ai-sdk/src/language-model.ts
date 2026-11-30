@@ -10,7 +10,8 @@ import type {
   SharedV4Warning,
 } from "@ai-sdk/provider";
 import type { OpenChatRequest, ReasoningEffort, ResponseStream, Twigg, Usage } from "@twigg/sdk";
-import { newInput, toTools } from "./convert-prompt.js";
+import { newInput, stepIndex, toTools } from "./convert-prompt.js";
+import { resolveModelId } from "./models.js";
 
 /** Which Twigg chat a model instance talks to. Set one of the two. */
 export interface TwiggChatSettings {
@@ -24,6 +25,13 @@ export interface TwiggChatSettings {
   /** How to create the chat when `externalId` names no chat yet (namespace, title, metadata). */
   chat?: OpenChatRequest;
   reasoningEffort?: ReasoningEffort;
+  /**
+   * The id of the UI message this turn answers, such as useChat's last message id. It becomes
+   * the idempotency key (with the step number), so a repeated request returns the first answer
+   * instead of running a second turn, and it is stored with the prompt so `loadChat` returns the
+   * message under the same id.
+   */
+  messageId?: string;
 }
 
 /** Per-call overrides, passed as `providerOptions: { twigg: { ... } }`. */
@@ -40,12 +48,14 @@ export class TwiggLanguageModel implements LanguageModelV4 {
     private readonly client: () => Twigg,
   ) {}
 
-  private start(options: LanguageModelV4CallOptions) {
+  private async start(options: LanguageModelV4CallOptions) {
     const overrides = (options.providerOptions?.twigg ?? {}) as TwiggProviderOptions;
     const target = { ...this.settings, ...overrides };
     const warnings: SharedV4Warning[] = [];
 
-    const { input, system, warnings: inputWarnings } = newInput(options.prompt);
+    const { input, system, warnings: inputWarnings } = newInput(options.prompt, {
+      messageId: target.messageId,
+    });
     warnings.push(...inputWarnings);
     const tools = toTools(options.tools, warnings);
 
@@ -66,8 +76,12 @@ export class TwiggLanguageModel implements LanguageModelV4 {
     if (input.length === 0)
       throw new Error("Twigg: nothing new to send. The prompt ends with an assistant message.");
 
+    const model = await resolveModelId(this.modelId, this.client());
     const body = {
-      model: this.modelId,
+      model,
+      ...(target.messageId
+        ? { idempotency_key: idempotencyKey(target.messageId, stepIndex(options.prompt)) }
+        : {}),
       input,
       ...(system ? { system } : {}),
       ...(tools ? { tools } : {}),
@@ -92,7 +106,7 @@ export class TwiggLanguageModel implements LanguageModelV4 {
   }
 
   async doStream(options: LanguageModelV4CallOptions): Promise<LanguageModelV4StreamResult> {
-    const { stream, warnings, body } = this.start(options);
+    const { stream, warnings, body } = await this.start(options);
     const includeRaw = options.includeRawChunks;
 
     const parts = new ReadableStream<LanguageModelV4StreamPart>({
@@ -217,8 +231,22 @@ export class TwiggLanguageModel implements LanguageModelV4 {
                 close();
                 controller.enqueue({ type: "error", error: event.data });
                 break;
+              case "compacting":
+                // Twigg is summarising earlier messages before the model runs. Surfaces in
+                // useChat as a `custom` part with kind "twigg.compacting".
+                controller.enqueue({
+                  type: "custom",
+                  kind: "twigg.compacting",
+                  providerMetadata: {
+                    twigg: {
+                      blocks: event.data.blocks,
+                      inProgressElsewhere: event.data.in_progress_elsewhere,
+                    },
+                  },
+                });
+                break;
               default:
-                // compacting, config_warnings, translation_warnings: nothing to map.
+                // config_warnings, translation_warnings: nothing to map.
                 break;
             }
           }
@@ -233,7 +261,7 @@ export class TwiggLanguageModel implements LanguageModelV4 {
   }
 
   async doGenerate(options: LanguageModelV4CallOptions): Promise<LanguageModelV4GenerateResult> {
-    const { stream, warnings, body } = this.start(options);
+    const { stream, warnings, body } = await this.start(options);
     const r = await stream.final();
     const content: LanguageModelV4Content[] = r.blocks.map((block) =>
       block.type === "tool_call"
@@ -253,12 +281,17 @@ export class TwiggLanguageModel implements LanguageModelV4 {
       usage: toUsage(r.usage),
       warnings,
       request: { body },
-      response: { id: r.runId, modelId: this.modelId },
+      response: { id: r.runId, modelId: body.model },
       providerMetadata: {
         twigg: { runId: r.runId, chatId: r.chatId, cost: r.cost, costCurrency: r.costCurrency },
       },
     };
   }
+}
+
+/** Keys allow letters, digits and -._~ and are at most 128 characters. */
+function idempotencyKey(messageId: string, step: number): string {
+  return `${messageId.replace(/[^A-Za-z0-9._~-]/g, "_").slice(0, 100)}-${step}`;
 }
 
 function toUsage(u: Usage): LanguageModelV4Usage {

@@ -55,6 +55,12 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
                     {part.text}
                   </details>
                 );
+              if (part.type === "custom" && part.kind === "twigg.compacting")
+                return (
+                  <div key={i} className="tool">
+                    Summarising earlier messages…
+                  </div>
+                );
               if (part.type === "file" && part.mediaType.startsWith("image/"))
                 return <img key={i} src={part.url} alt={part.filename ?? ""} />;
               if (part.type === "tool-weather")

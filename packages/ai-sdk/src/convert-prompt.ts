@@ -13,7 +13,10 @@ import type { SubmittedMedia, SubmittedPart, ToolDefinition } from "@twigg/sdk";
  * loop. Everything before it is ignored, which is why the client may send the whole history or
  * just the last message and get the same result.
  */
-export function newInput(prompt: LanguageModelV4Prompt): {
+export function newInput(
+  prompt: LanguageModelV4Prompt,
+  options: { messageId?: string } = {},
+): {
   input: SubmittedPart[];
   system: string | undefined;
   warnings: SharedV4Warning[];
@@ -53,7 +56,12 @@ export function newInput(prompt: LanguageModelV4Prompt): {
       }
       const text = texts.join("\n");
       if (text || media.length)
-        input.push({ type: "prompt", ...(text ? { text } : {}), ...(media.length ? { media } : {}) });
+        input.push({
+          type: "prompt",
+          ...(text ? { text } : {}),
+          ...(media.length ? { media } : {}),
+          ...(options.messageId ? { client_data: { messageId: options.messageId } } : {}),
+        });
     } else if (message.role === "tool") {
       for (const part of message.content) {
         if (part.type !== "tool-result") {
@@ -73,6 +81,17 @@ export function newInput(prompt: LanguageModelV4Prompt): {
   }
 
   return { input, system: system || undefined, warnings };
+}
+
+/**
+ * Which step of the current turn this call is: 0 for the user's message, then one more for each
+ * round of tool results. Counted as the assistant messages since the last user message.
+ */
+export function stepIndex(prompt: LanguageModelV4Prompt): number {
+  let steps = 0;
+  for (let i = prompt.length - 1; i >= 0 && prompt[i].role !== "user"; i--)
+    if (prompt[i].role === "assistant") steps++;
+  return steps;
 }
 
 function toBase64(data: Uint8Array | string): string {

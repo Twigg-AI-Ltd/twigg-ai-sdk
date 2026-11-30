@@ -185,3 +185,91 @@ describe("ToolLoopAgent", () => {
     ]);
   });
 });
+
+/** A fake API: /responses replays a fixture (optionally edited), other paths answer from `routes`. */
+function fakeApi(fixtureName: string, routes: Record<string, unknown> = {}, edit = (s: string) => s) {
+  const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const twigg = createTwigg({
+    apiKey: "test",
+    maxRetries: 0,
+    fetch: (async (url: string, init: RequestInit) => {
+      const u = String(url);
+      requests.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (u.endsWith("/responses"))
+        return new Response(edit(fixture(fixtureName, "sse")), { headers: { "content-type": "text/event-stream" } });
+      const path = new URL(u).pathname.replace("/api/v1", "");
+      if (path in routes) return Response.json(routes[path]);
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as typeof fetch,
+  });
+  return { twigg, requests };
+}
+
+describe("gaps", () => {
+  it("messageId becomes the idempotency key per step and is stored as client_data", async () => {
+    const { twigg, requests } = fakeApi("text-only");
+    await generateText({
+      model: twigg("x", { externalId: "c", messageId: "msg-1" }),
+      messages: [{ role: "user", content: "hi" }],
+    });
+    await generateText({
+      model: twigg("x", { externalId: "c", messageId: "msg 1/ü" }),
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [{ type: "tool-call", toolCallId: "t", toolName: "w", input: {} }] },
+        { role: "tool", content: [{ type: "tool-result", toolCallId: "t", toolName: "w", output: { type: "text", value: "ok" } }] },
+      ],
+    });
+    expect(requests[0].body).toMatchObject({
+      idempotency_key: "msg-1-0",
+      input: [{ type: "prompt", text: "hi", client_data: { messageId: "msg-1" } }],
+    });
+    expect(requests[1].body?.idempotency_key).toBe("msg_1__-1");
+  });
+
+  it("surfaces compaction as a custom part", async () => {
+    const { twigg } = fakeApi("text-only", {}, (s) =>
+      s.replace("event: config_warnings", 'event: compacting\ndata: {"blocks":3,"in_progress_elsewhere":0}\n\nevent: config_warnings'),
+    );
+    const result = streamText({ model: twigg("x", { chatId: "c" }), prompt: "hi" });
+    const custom = [];
+    for await (const p of result.fullStream) if (p.type === "custom") custom.push(p);
+    expect(custom).toMatchObject([
+      { kind: "twigg.compacting", providerMetadata: { twigg: { blocks: 3, inProgressElsewhere: 0 } } },
+    ]);
+  });
+
+  it("maps gateway model ids to catalogue names, once", async () => {
+    const { twigg, requests } = fakeApi("text-only", {
+      "/models": [{ name: "claude-sonnet-5-5" }, { name: "gemini-3.1-flash-lite" }, { name: "openrouter/claude-sonnet-5" }],
+    });
+    await generateText({ model: twigg("anthropic/claude-sonnet-5.5", { chatId: "c" }), prompt: "a" });
+    await generateText({ model: twigg("google/gemini-3.1-flash-lite", { chatId: "c" }), prompt: "b" });
+    await generateText({ model: twigg("openrouter/claude-sonnet-5", { chatId: "c" }), prompt: "c" });
+    const bodies = requests.filter((r) => r.body).map((r) => r.body?.model);
+    expect(bodies).toEqual(["claude-sonnet-5-5", "gemini-3.1-flash-lite", "openrouter/claude-sonnet-5"]);
+    expect(requests.filter((r) => r.url.endsWith("/models"))).toHaveLength(1);
+    await expect(generateText({ model: twigg("openai/gpt-nope", { chatId: "c" }), prompt: "d" })).rejects.toThrow(
+      /no catalogue model matches/,
+    );
+  });
+
+  it("loadChat refuses a chat from another namespace", async () => {
+    const history = { data: [{ id: "p1", ordinal: 1, role: "user", part: { type: "prompt", text: "secret" }, created_at: "" }], first_ordinal: 1, last_ordinal: 1, has_more: false };
+    const { twigg } = fakeApi("text-only", {
+      "/chats/external/mine": { id: "c1", namespace: "app/users/alice" },
+      "/chats/external/theirs": { id: "c2", namespace: "app/users/bob" },
+      "/chats/external/mine/history": history,
+      "/chats/external/theirs/history": history,
+    });
+    expect(await twigg.loadChat("mine", { namespace: "app/users/alice" })).toHaveLength(1);
+    expect(await twigg.loadChat("theirs", { namespace: "app/users/alice" })).toEqual([]);
+    expect(await twigg.loadChat("missing", { namespace: "app/users/alice" })).toEqual([]);
+  });
+
+  it("namespace() cleans ids into valid segments", async () => {
+    const { namespace } = await import("../src/index.js");
+    expect(namespace("users", "User_42@Example.com")).toBe("users/user_42-example-com");
+    expect(namespace("app/users", "x".repeat(70))).toBe(`app/users/${"x".repeat(64)}`);
+  });
+});

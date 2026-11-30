@@ -73,3 +73,22 @@ function cost(meta: unknown) {
   const t = (meta as { twigg?: { cost?: string } } | undefined)?.twigg;
   return t?.cost ? `($${t.cost})` : "";
 }
+
+// 4 ------------------------------------------------------------------------------------------
+// Duplicate request with the same messageId: the second returns the first answer, no new turn.
+const ext2 = `ai-sdk-demo-dup-${Date.now()}`;
+const ask = () =>
+  generateText({
+    model: twigg("anthropic/claude-haiku-5.5", { externalId: ext2, chat, messageId: "ui-msg-1" }),
+    prompt: "Pick a random number between 1 and 1000000. Reply with only the number.",
+  });
+const [d1, d2] = [await ask(), await ask()];
+console.log(`\nduplicate request: "${d1.text}" then "${d2.text}" (same: ${d1.text === d2.text})`);
+const dupHistory = await twigg.loadChat(ext2);
+console.log(`  stored messages: ${dupHistory.length}, user message id after reload: ${dupHistory[0]?.id}`);
+
+// 5 ------------------------------------------------------------------------------------------
+const listed = await twigg.listChats({ namespace: "ai-sdk-demo", limit: 3 });
+console.log(`\nlistChats: ${listed.map((c) => `${c.id} "${c.title}"`).join(", ")}`);
+console.log(`loadChat, right namespace: ${(await twigg.loadChat(ext2, { namespace: "ai-sdk-demo" })).length} messages`);
+console.log(`loadChat, wrong namespace: ${(await twigg.loadChat(ext2, { namespace: "someone-else" })).length} messages`);
