@@ -1,0 +1,39 @@
+{
+  "name": "@twigg/ai-sdk",
+  "version": "0.1.0",
+  "description": "Twigg provider for the Vercel AI SDK: server-side chat history, any model per turn, send only the new message.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "sideEffects": false,
+  "keywords": ["ai", "ai-sdk", "vercel", "twigg", "chat", "memory", "persistence", "llm"],
+  "homepage": "https://twigg.ai",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "check": "tsc && vitest run",
+    "live": "tsx --env-file=../../.env test/live.ts"
+  },
+  "peerDependencies": {
+    "ai": "^7.0.0"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "^4.0.39",
+    "@twigg/sdk": "^0.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "ai": "7.0.185",
+    "tsx": "^4.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0",
+    "zod": "^4.1.0"
+  }
+}

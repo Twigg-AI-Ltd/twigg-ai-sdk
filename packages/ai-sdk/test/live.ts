@@ -1,5 +1,5 @@
 // Live check against the Twigg API. Needs TWIGG_API_KEY (see .env).
-//   npx tsx --env-file=.env examples/live.ts
+//   pnpm live   (reads ../../.env)
 //
 // 1. Memory without a database: turn 2 sends only the new message, on a different model.
 // 2. A server-side tool loop: streamText runs the tool, the provider sends only the result.

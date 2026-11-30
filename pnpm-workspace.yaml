@@ -1,0 +1,12 @@
+packages:
+  - packages/*
+  - examples/*
+minimumReleaseAgeExclude:
+  - '@ai-sdk/gateway@4.0.158'
+  - '@ai-sdk/provider-utils@5.0.86'
+  - ai@7.0.185
+allowBuilds:
+  esbuild: true
+  sharp: true
+  "@tailwindcss/oxide": true
+  unrs-resolver: true

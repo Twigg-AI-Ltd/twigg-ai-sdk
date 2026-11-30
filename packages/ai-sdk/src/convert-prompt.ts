@@ -5,7 +5,7 @@ import type {
   LanguageModelV4ToolResultOutput,
   SharedV4Warning,
 } from "@ai-sdk/provider";
-import type { SubmittedPart, ToolDefinition } from "@twigg/sdk";
+import type { SubmittedMedia, SubmittedPart, ToolDefinition } from "@twigg/sdk";
 
 /**
  * Twigg already holds everything up to the model's last turn, so only what came after the last
@@ -35,13 +35,25 @@ export function newInput(prompt: LanguageModelV4Prompt): {
   const input: SubmittedPart[] = [];
   for (const message of prompt.slice(start)) {
     if (message.role === "user") {
-      const text = message.content
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("\n");
-      if (message.content.some((p) => p.type === "file"))
-        warnings.push({ type: "unsupported", feature: "file parts", details: "not sent yet" });
-      if (text) input.push({ type: "prompt", text });
+      const texts: string[] = [];
+      const media: SubmittedMedia[] = [];
+      for (const part of message.content) {
+        if (part.type === "text") texts.push(part.text);
+        else if (part.data.type === "data")
+          media.push({
+            mime: part.mediaType,
+            data_base64: toBase64(part.data.data),
+            ...(part.filename ? { filename: part.filename } : {}),
+          });
+        else if (part.data.type === "text") texts.push(part.data.text);
+        else
+          // URLs are downloaded by the AI SDK first (supportedUrls is empty), so only
+          // provider references land here.
+          warnings.push({ type: "unsupported", feature: `file data of type ${part.data.type}` });
+      }
+      const text = texts.join("\n");
+      if (text || media.length)
+        input.push({ type: "prompt", ...(text ? { text } : {}), ...(media.length ? { media } : {}) });
     } else if (message.role === "tool") {
       for (const part of message.content) {
         if (part.type !== "tool-result") {
@@ -61,6 +73,14 @@ export function newInput(prompt: LanguageModelV4Prompt): {
   }
 
   return { input, system: system || undefined, warnings };
+}
+
+function toBase64(data: Uint8Array | string): string {
+  if (typeof data === "string") return data.replace(/^data:[^;]+;base64,/, "");
+  let binary = "";
+  for (let i = 0; i < data.length; i += 0x8000)
+    binary += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return btoa(binary);
 }
 
 function outputText(output: LanguageModelV4ToolResultOutput): { text: string; isError: boolean } {
