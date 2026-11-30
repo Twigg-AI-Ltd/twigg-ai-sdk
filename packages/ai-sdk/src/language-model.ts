@@ -11,12 +11,18 @@ import {
   type SharedV4Warning,
 } from "@ai-sdk/provider";
 import {
+  serializeModelOptions,
+  WORKFLOW_DESERIALIZE,
+  WORKFLOW_SERIALIZE,
+} from "@ai-sdk/provider-utils";
+import {
+  type ClientOptions,
   type CreateResponseRequest,
   type HistoryPart,
   type OpenChatRequest,
   type ReasoningEffort,
   type ResponseStream,
-  type Twigg,
+  Twigg,
   TwiggError,
   type Usage,
 } from "@twigg/sdk";
@@ -55,6 +61,18 @@ export interface TwiggChatSettings {
 /** Per-call overrides, passed as `providerOptions: { twigg: { ... } }`. */
 export type TwiggProviderOptions = TwiggChatSettings;
 
+/**
+ * What a model is made from. Everything but `getClient` is plain JSON, so a model can cross a
+ * workflow step boundary; the API key is never part of it and is read from the environment
+ * (TWIGG_API_KEY) when a resumed model builds its own client.
+ */
+export interface TwiggModelConfig {
+  chat: TwiggChatSettings;
+  client?: Pick<ClientOptions, "baseURL" | "headers" | "timeout" | "maxRetries">;
+  /** The provider's shared client. Not serialized. */
+  getClient?: () => Twigg;
+}
+
 type Body = CreateResponseRequest;
 type ChatRef = { externalId: string } | { chatId: string };
 
@@ -63,15 +81,33 @@ export class TwiggLanguageModel implements LanguageModelV4 {
   readonly provider = "twigg";
   readonly supportedUrls = {};
 
+  static [WORKFLOW_SERIALIZE](model: TwiggLanguageModel) {
+    // Only the JSON parts: the shared client function and the API key are left behind.
+    const config: { chat: TwiggChatSettings; client: object; headers?: Record<string, string> } = {
+      chat: model.config.chat,
+      client: model.config.client ?? {},
+    };
+    return serializeModelOptions({ modelId: model.modelId, config });
+  }
+
+  static [WORKFLOW_DESERIALIZE](options: { modelId: string; config: TwiggModelConfig }) {
+    return new TwiggLanguageModel(options.modelId, options.config);
+  }
+
+  private ownClient: Twigg | undefined;
+
   constructor(
     readonly modelId: string,
-    private readonly settings: TwiggChatSettings,
-    private readonly client: () => Twigg,
+    readonly config: TwiggModelConfig,
   ) {}
+
+  private client(): Twigg {
+    return this.config.getClient?.() ?? (this.ownClient ??= new Twigg(this.config.client ?? {}));
+  }
 
   private async start(options: LanguageModelV4CallOptions) {
     const target = {
-      ...this.settings,
+      ...this.config.chat,
       ...((options.providerOptions?.twigg ?? {}) as TwiggProviderOptions),
     };
     const ref: ChatRef | undefined = target.externalId

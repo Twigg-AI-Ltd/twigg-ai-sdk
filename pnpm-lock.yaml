@@ -248,6 +248,9 @@ importers:
       '@ai-sdk/provider':
         specifier: ^4.0.0
         version: 4.0.39
+      '@ai-sdk/provider-utils':
+        specifier: ^5.0.0
+        version: 5.0.86(zod@4.6.7)
       '@twigg/sdk':
         specifier: link:../../../sdk/typescript/packages/sdk
         version: link:../../../sdk/typescript/packages/sdk
