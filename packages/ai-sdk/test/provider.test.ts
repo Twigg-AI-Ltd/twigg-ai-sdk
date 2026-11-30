@@ -129,6 +129,24 @@ describe("newInput", () => {
     ]);
   });
 
+  it("skips approval responses quietly and sends the result", () => {
+    const { input, warnings } = newInput([
+      { role: "user", content: [{ type: "text", text: "delete temp.txt" }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "t", toolName: "rm", input: {} }] },
+      {
+        role: "tool",
+        content: [
+          { type: "tool-approval-response", approvalId: "a1", approved: false },
+          { type: "tool-result", toolCallId: "t", toolName: "rm", output: { type: "execution-denied", reason: "not today" } },
+        ],
+      },
+    ]);
+    expect(warnings).toEqual([]);
+    expect(input).toEqual([
+      { type: "tool_result", tool_use_id: "t", tool_name: "rm", text: "Execution denied: not today", is_error: true },
+    ]);
+  });
+
   it("marks tool errors", () => {
     const { input } = newInput([
       { role: "assistant", content: [] },

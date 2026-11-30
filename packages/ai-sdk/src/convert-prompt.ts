@@ -64,8 +64,11 @@ export function newInput(
         });
     } else if (message.role === "tool") {
       for (const part of message.content) {
+        // Approvals are settled in the AI SDK; Twigg only needs the result that follows
+        // (the tool's output, or an execution-denied result).
+        if (part.type === "tool-approval-response") continue;
         if (part.type !== "tool-result") {
-          warnings.push({ type: "unsupported", feature: part.type });
+          warnings.push({ type: "unsupported", feature: (part as { type: string }).type });
           continue;
         }
         const { text, isError } = outputText(part.output);
