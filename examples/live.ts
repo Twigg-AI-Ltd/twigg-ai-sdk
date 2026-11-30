@@ -6,7 +6,17 @@
 // 3. loadChat: the chat read back as UIMessages, what useChat would show after a refresh.
 import { generateText, isStepCount, streamText, tool } from "ai";
 import { z } from "zod";
-import { loadChat, twigg } from "../src/index.js";
+import { createTwigg, loadChat } from "../src/index.js";
+
+// Log exactly what goes to Twigg on each turn.
+const wire: unknown[] = [];
+const twigg = createTwigg({
+  fetch: (url, init) => {
+    if (String(url).endsWith("/responses")) wire.push(JSON.parse(String(init?.body)).input);
+    return fetch(url, init);
+  },
+});
+const lastSent = () => JSON.stringify(wire.at(-1)).slice(0, 200);
 
 const A = process.env.MODEL_A ?? "gemini-3.1-flash-lite";
 const B = process.env.MODEL_B ?? "gpt-6-luna";
@@ -27,7 +37,7 @@ const t2 = await generateText({
   prompt: "What was the code word I gave you?", // no history sent
 });
 console.log(`[${B}] turn 2:`, t2.text, cost(t2.providerMetadata));
-console.log("  sent:", JSON.stringify((t2.request.body as { input: unknown }).input));
+console.log("  sent:", lastSent());
 
 // 2 ------------------------------------------------------------------------------------------
 const weather = tool({
@@ -45,10 +55,7 @@ const t3 = streamText({
 for await (const delta of t3.textStream) process.stdout.write(delta);
 const steps = await t3.steps;
 console.log(`\n  steps: ${steps.length}`);
-for (const [i, s] of steps.entries())
-  console.log(
-    `  step ${i + 1}: sent ${JSON.stringify((s.request.body as { input: unknown }).input).slice(0, 160)}`,
-  );
+for (const [i, sent] of wire.slice(2).entries()) console.log(`  step ${i + 1} sent: ${JSON.stringify(sent).slice(0, 200)}`);
 
 // 3 ------------------------------------------------------------------------------------------
 const messages = await loadChat({ externalId }, { client: twigg.client });
