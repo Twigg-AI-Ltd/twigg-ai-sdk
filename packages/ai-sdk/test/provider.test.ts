@@ -172,3 +172,16 @@ describe("toUIMessages", () => {
     expect(toUIMessages([p])[0].id).toBe("ui-1");
   });
 });
+
+describe("ToolLoopAgent", () => {
+  it("runs on a Twigg model", async () => {
+    const { ToolLoopAgent } = await import("ai");
+    const { twigg, requests } = replay("text-only");
+    const agent = new ToolLoopAgent({ model: twigg("claude-haiku-5-5", { externalId: "user-123" }) });
+    const result = await agent.generate({ prompt: "Remember that my favourite editor is Neovim" });
+    expect(result.text).toBe("Hello there, how are you?");
+    expect(requests[0].body.input).toEqual([
+      { type: "prompt", text: "Remember that my favourite editor is Neovim" },
+    ]);
+  });
+});

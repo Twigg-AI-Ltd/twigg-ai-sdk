@@ -1,7 +1,7 @@
 {
   "name": "@twigg/ai-sdk",
   "version": "0.1.0",
-  "description": "Twigg provider for the Vercel AI SDK: server-side chat history, any model per turn, send only the new message.",
+  "description": "Twigg provider for the Vercel AI SDK: stored conversations, context assembly and compaction, any model per turn, cost per turn.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

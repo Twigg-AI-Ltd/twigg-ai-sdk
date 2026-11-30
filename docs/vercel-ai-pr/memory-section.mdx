@@ -1,0 +1,31 @@
+{/* Proposed addition to content/docs/03-agents/06-memory.mdx, under "## Memory Providers",
+    after Supermemory. Kept to the length of the existing entries. */}
+
+### Twigg
+
+[Twigg](https://twigg.ai) keeps the full conversation (messages, tool calls and tool results)
+on its side and assembles the context for each turn, compacting long conversations to fit the
+model's window. Because the history is stored separately from the model, the same conversation
+can continue on any model Twigg serves.
+
+```bash
+pnpm add @twigg/ai-sdk
+```
+
+```ts
+import { twigg } from '@twigg/ai-sdk';
+import { ToolLoopAgent } from 'ai';
+
+const agent = new ToolLoopAgent({
+  model: twigg('claude-haiku-5-5', { externalId: 'user-123' }),
+});
+
+await agent.generate({ prompt: 'Remember that my favorite editor is Neovim' });
+```
+
+Twigg stores the conversation, not extracted facts: use it when the agent should carry on a
+conversation, and a fact-extraction provider when it should remember things across separate
+conversations. For chat apps, `loadChat` returns a conversation as `UIMessage[]` for `useChat`.
+
+See the [Twigg provider documentation](/providers/community-providers/twigg) for full setup and
+configuration.
