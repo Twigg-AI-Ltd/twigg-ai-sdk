@@ -9,23 +9,29 @@ model's window. Because the history is stored separately from the model, the sam
 can continue on any model Twigg serves.
 
 ```bash
-pnpm add @twigg/ai-sdk
+pnpm add @twigg/ai-sdk @twigg/sdk
 ```
 
 ```ts
-import { twigg } from '@twigg/ai-sdk';
+import { twigg } from '@twigg/ai-sdk/provider';
 import { ToolLoopAgent } from 'ai';
 
-const agent = new ToolLoopAgent({
-  model: twigg('claude-haiku-5-5', { externalId: 'user-123' }),
-});
+// One Twigg conversation per conversation of yours: each call sends only the new message.
+function supportAgent(conversationId: string) {
+  return new ToolLoopAgent({
+    model: twigg('claude-haiku-5-5', { chatId: conversationId }),
+    instructions: 'You are a support agent.',
+  });
+}
 
-await agent.generate({ prompt: 'Remember that my favorite editor is Neovim' });
+await supportAgent('ticket-1042').generate({ prompt: 'My order arrived broken.' });
+await supportAgent('ticket-1042').generate({ prompt: 'It was order A-17.' });
 ```
 
-Twigg stores the conversation, not extracted facts: use it when the agent should carry on a
+Twigg stores conversations, not extracted facts: use it when an agent should carry on a
 conversation, and a fact-extraction provider when it should remember things across separate
-conversations. For chat apps, `loadChat` returns a conversation as `UIMessage[]` for `useChat`.
+conversations. For chat apps, Twigg replaces the chat store entirely: `loadUIMessages` returns a
+conversation as `UIMessage[]` for `useChat`.
 
-See the [Twigg provider documentation](/providers/community-providers/twigg) for full setup and
-configuration.
+See the [Twigg documentation](/providers/community-providers/twigg) for chat apps and the
+provider.

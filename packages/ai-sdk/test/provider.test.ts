@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import type { HistoryPart } from "@twigg/sdk";
 import { generateText, jsonSchema, streamText, tool } from "ai";
 import { describe, expect, it } from "vitest";
-import { createTwigg, newInput, toUIMessages } from "../src/index.js";
+import { loadUIMessages, toUIMessages } from "../src/index.js";
+import { newInput } from "../src/provider/convert-prompt.js";
+import { createTwigg } from "../src/provider/index.js";
 
 const fixture = (name: string, ext: "sse" | "json") =>
   readFileSync(new URL(`./fixtures/${name}.${ext}`, import.meta.url), "utf8");
@@ -34,7 +36,7 @@ describe("streamText over recorded Twigg streams", () => {
       const expected = JSON.parse(fixture(name, "json"));
       const { twigg, requests } = replay(name);
       const result = streamText({
-        model: twigg("claude-sonnet-5", { externalId: "chat-1" }),
+        model: twigg("claude-sonnet-5", { chatId: "chat-1" }),
         system: "Be brief.",
         messages: [
           { role: "user", content: "old question" },
@@ -74,19 +76,22 @@ describe("streamText over recorded Twigg streams", () => {
     });
   }
 
-  it("generateText and chatId", async () => {
+  it("chatId is your own id; twiggChatId is Twigg's", async () => {
     const { twigg, requests } = replay("text-only");
     const r = await generateText({ model: twigg("x", { chatId: "c1" }), prompt: "hi" });
     expect(r.text).toBe("Hello there, how are you?");
-    expect(requests[0].url).toBe("https://api.twigg.ai/api/v1/chats/c1/responses");
+    expect(requests[0].url).toBe("https://api.twigg.ai/api/v1/chats/external/c1/responses");
+    const other = replay("text-only");
+    await generateText({ model: other.twigg("x", { twiggChatId: "c2" }), prompt: "hi" });
+    expect(other.requests[0].url).toBe("https://api.twigg.ai/api/v1/chats/c2/responses");
   });
 
   it("providerOptions override the chat", async () => {
     const { twigg, requests } = replay("text-only");
     await generateText({
-      model: twigg("x", { externalId: "a" }),
+      model: twigg("x", { chatId: "a" }),
       prompt: "hi",
-      providerOptions: { twigg: { externalId: "b", reasoningEffort: "low" } },
+      providerOptions: { twigg: { chatId: "b", reasoningEffort: "low" } },
     });
     expect(requests[0].url).toContain("/chats/external/b/responses");
     expect(requests[0].body.reasoning_effort).toBe("low");
@@ -171,7 +176,7 @@ describe("toUIMessages", () => {
     expect(messages).toEqual([
       { id: "p1", role: "user", parts: [{ type: "text", text: "weather?" }] },
       {
-        id: "p2",
+        id: "p1-reply",
         role: "assistant",
         parts: [
           { type: "step-start" },
@@ -196,7 +201,7 @@ describe("ToolLoopAgent", () => {
   it("runs on a Twigg model", async () => {
     const { ToolLoopAgent } = await import("ai");
     const { twigg, requests } = replay("text-only");
-    const agent = new ToolLoopAgent({ model: twigg("claude-haiku-5-5", { externalId: "user-123" }) });
+    const agent = new ToolLoopAgent({ model: twigg("claude-haiku-5-5", { chatId: "user-123" }) });
     const result = await agent.generate({ prompt: "Remember that my favourite editor is Neovim" });
     expect(result.text).toBe("Hello there, how are you?");
     expect(requests[0].body.input).toEqual([
@@ -228,11 +233,11 @@ describe("gaps", () => {
   it("messageId becomes the idempotency key per step and is stored as client_data", async () => {
     const { twigg, requests } = fakeApi("text-only");
     await generateText({
-      model: twigg("x", { externalId: "c", messageId: "msg-1" }),
+      model: twigg("x", { chatId: "c", messageId: "msg-1" }),
       messages: [{ role: "user", content: "hi" }],
     });
     await generateText({
-      model: twigg("x", { externalId: "c", messageId: "msg 1/ü" }),
+      model: twigg("x", { chatId: "c", messageId: "msg 1/ü" }),
       messages: [
         { role: "user", content: "hi" },
         { role: "assistant", content: [{ type: "tool-call", toolCallId: "t", toolName: "w", input: {} }] },
@@ -240,15 +245,15 @@ describe("gaps", () => {
       ],
     });
     expect(requests[0].body).toMatchObject({
-      idempotency_key: expect.stringMatching(/^msg-1-0\.[0-9a-f]{16}$/),
+      idempotency_key: expect.stringMatching(/^msg-1-0\.[0-9a-f]{32}$/),
       input: [{ type: "prompt", text: "hi", client_data: { messageId: "msg-1" } }],
     });
-    expect(requests[1].body?.idempotency_key).toMatch(/^msg_1__-1\.[0-9a-f]{16}$/);
+    expect(requests[1].body?.idempotency_key).toMatch(/^msg_1__-1\.[0-9a-f]{32}$/);
     // The same message id in another chat gets a different key.
     expect(requests[0].body?.idempotency_key).not.toBe(
       (await (async () => {
         const other = fakeApi("text-only");
-        await generateText({ model: other.twigg("x", { externalId: "d", messageId: "msg-1" }), messages: [{ role: "user", content: "hi" }] });
+        await generateText({ model: other.twigg("x", { chatId: "d", messageId: "msg-1" }), messages: [{ role: "user", content: "hi" }] });
         return other.requests[0].body?.idempotency_key;
       })()),
     );
@@ -281,7 +286,7 @@ describe("gaps", () => {
     );
   });
 
-  it("loadChat refuses a chat from another namespace", async () => {
+  it("loadUIMessages refuses a chat from another namespace", async () => {
     const history = { data: [{ id: "p1", ordinal: 1, role: "user", part: { type: "prompt", text: "secret" }, created_at: "" }], first_ordinal: 1, last_ordinal: 1, has_more: false };
     const { twigg } = fakeApi("text-only", {
       "/chats/external/mine": { id: "c1", namespace: "app/users/alice" },
@@ -289,14 +294,8 @@ describe("gaps", () => {
       "/chats/external/mine/history": history,
       "/chats/external/theirs/history": history,
     });
-    expect(await twigg.loadChat("mine", { namespace: "app/users/alice" })).toHaveLength(1);
-    expect(await twigg.loadChat("theirs", { namespace: "app/users/alice" })).toEqual([]);
-    expect(await twigg.loadChat("missing", { namespace: "app/users/alice" })).toEqual([]);
-  });
-
-  it("namespace() cleans ids into valid segments", async () => {
-    const { namespace } = await import("../src/index.js");
-    expect(namespace("users", "User_42@Example.com")).toBe("users/user_42-example-com");
-    expect(namespace("app/users", "x".repeat(70))).toBe(`app/users/${"x".repeat(64)}`);
+    expect(await loadUIMessages(twigg.client, "mine", { namespace: "app/users/alice" })).toHaveLength(1);
+    expect(await loadUIMessages(twigg.client, "theirs", { namespace: "app/users/alice" })).toEqual([]);
+    expect(await loadUIMessages(twigg.client, "missing", { namespace: "app/users/alice" })).toEqual([]);
   });
 });

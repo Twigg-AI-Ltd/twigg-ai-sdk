@@ -4,24 +4,27 @@ Nothing here has been published. Each step is outward-facing and Matti's call.
 
 ## 1. Repo and package
 
-- [ ] Create a public GitHub repo (suggested `Twigg-AI-Ltd/twigg-ai-sdk`) and push.
+- [x] Create the GitHub repo `Twigg-AI-Ltd/twigg-ai-sdk` (private for now) and push.
+- [ ] Make the repo public at launch.
 - [ ] Add CI: `pnpm install && pnpm build && pnpm check` on PRs.
 - [x] Publish `@twigg/sdk` 0.5.0 first, then remove the `overrides` block from
       `pnpm-workspace.yaml` and reinstall. (Done 2026-12-01: the workspace now installs
       0.5.0 from npm.)
-- [ ] Deploy Twigg API 0.1.7, then run the live checks for regenerate, edit, `toolChoice` and
-      structured output (offline tests only so far).
-- [ ] `npm publish --access public` from `packages/ai-sdk` (the `@twigg` scope already exists,
-      `@twigg/sdk` is published there). Check `pnpm pack` contents first: `dist`, README, LICENSE.
-- [ ] Decide the version policy alongside `@twigg/sdk` (it pins `@twigg/sdk@^0.5.0`, which
-      needs Twigg API 0.1.7+).
+- [ ] Publish `@twigg/sdk` 0.6.0 (approvals, client-side tools, `pendingToolCalls`,
+      `media.fromDataUrl`; live-tested 2026-12-01), then remove the `overrides` block from
+      `pnpm-workspace.yaml` again and reinstall.
+- [x] Twigg API 0.1.7 is live: regenerate, edit and the tool loop pass `pnpm live`.
+- [ ] `npm publish --access public` from `packages/ai-sdk` (the `@twigg` scope already exists).
+      Check `pnpm pack` contents first: `dist`, README, LICENSE, llms.txt.
+- [ ] Decide the version policy alongside `@twigg/sdk` (a peer dependency, `^0.6.0`).
 
 ## 2. Demo
 
-- [ ] Deploy `examples/next-chat` to Vercel with `TWIGG_API_KEY` set. For a public demo, add
-      rate limiting (Vercel BotID or a simple per-IP cap) and a spend cap on the key, and
-      consider restricting the model list to cheap models.
-- [ ] Record a 30-second clip: ask a tool question, switch model, ask a follow-up, reload.
+- [ ] Deploy `examples/no-database` to Vercel with `TWIGG_API_KEY` set, and add a deploy button
+      to its README. For a public demo, add rate limiting (Vercel BotID or a per-IP cap) and a
+      spend cap on the key.
+- [ ] Later, in its own repo: `twigg-chatbot`, a fork of `vercel/chatbot` with a deploy button.
+- [ ] Record a 30-second clip: send, reload mid-answer, regenerate, open the chat list.
 
 ## 3. Docs listings (PRs to vercel/ai)
 

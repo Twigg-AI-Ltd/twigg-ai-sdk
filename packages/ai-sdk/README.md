@@ -1,271 +1,247 @@
 # @twigg/ai-sdk
 
-The [Twigg](https://twigg.ai) provider for the [Vercel AI SDK](https://ai-sdk.dev).
+**`useChat` with no database.** [Twigg](https://twigg.ai) stores every message, runs the model
+(any model, switchable per message), assembles and compacts the context, and records the cost of
+each turn. Your app sends the new message and renders the stream: the AI SDK's persistence guide,
+minus the database.
 
-Twigg is the AI backend behind your `useChat`: it stores every conversation, assembles and
-compacts the context for whichever model answers each turn, and records what every turn cost.
-Your app keeps its AI SDK code and drops the chat store.
-
-- **Storage.** Messages, tool calls and tool results live on Twigg. No messages table, no
-  `saveChat`, no `onFinish` writes.
-- **Context.** Twigg assembles each turn's context from the stored chat, compacting long
-  chats to fit the model's window and applying your namespace's retention settings, so there is
-  no hand-written slicing.
-- **Any model, any turn.** Claude, GPT, Gemini, Grok and open-weight models through one key.
-  Switch models mid-conversation and the history comes along.
-- **Visibility.** Cost and token usage per turn, per chat and per namespace.
+| AI SDK persistence guide | With Twigg |
+| --- | --- |
+| `createChat()`: insert a row, return an id | nothing: the chat is created by its first message |
+| `loadChat(id)`: read rows into `UIMessage[]` | `loadUIMessages(twigg, id)` |
+| `saveChat()` in `onFinish` | nothing: Twigg stores the turn as it runs |
+| send every message, trim them to fit the window | send the new message; Twigg assembles the context |
+| resumable streams on Redis | `resumeUIMessageStream`: Twigg knows which turn is running |
 
 ```bash
-npm install @twigg/ai-sdk ai
+npm install @twigg/ai-sdk @twigg/sdk ai @ai-sdk/react
 ```
 
-Set `TWIGG_API_KEY` in your environment. Keys are at [twigg.ai](https://twigg.ai).
+## Which part to use
 
-Regenerate and edit, `toolChoice` and structured output need Twigg API 0.1.7 or later (through
-`@twigg/sdk` 0.5).
+- **A chat UI** (`useChat`, AI Elements, assistant-ui): the native route, `@twigg/ai-sdk`. Your
+  route runs the turn on Twigg and streams it in the AI SDK's UI protocol. Recommended.
+- **AI SDK Core code and agents** (`generateText`, `streamText`, `ToolLoopAgent`, background
+  jobs): the provider, `@twigg/ai-sdk/provider`. A drop-in model that remembers.
 
-## Server route
+## Quickstart
 
 ```ts
 // app/api/chat/route.ts
-import { twigg } from "@twigg/ai-sdk";
-import { convertToModelMessages, createUIMessageStreamResponse, streamText, toUIMessageStream } from "ai";
+import { namespace, readChatRequest, toUIMessageStreamResponse } from "@twigg/ai-sdk";
+import { Twigg } from "@twigg/sdk";
+import { after } from "next/server";
+
+const twigg = new Twigg(); // TWIGG_API_KEY
 
 export async function POST(req: Request) {
-  const { id, message } = await req.json();
-
-  const result = streamText({
-    // useChat's chat id is the Twigg chat's external id. The chat is created on first use.
-    model: twigg("claude-sonnet-5-5", { externalId: id }),
-    messages: await convertToModelMessages([message]),
-    tools,
+  const user = await getSignedInUser(); // your auth
+  const chat = await readChatRequest(req, twigg, {
+    namespace: namespace("users", user.id), // this user's chats, and only theirs
+    tools: [weather],                       // @twigg/sdk tool()s
   });
-
-  return createUIMessageStreamResponse({ stream: toUIMessageStream({ stream: result.stream }) });
+  const run = twigg.responses.runToolsByExternalId(chat.id, {
+    ...chat.request,
+    model: "claude-sonnet-5-5",
+    system: "You are a helpful assistant.",
+  });
+  return toUIMessageStreamResponse(run, { chat, waitUntil: after });
 }
 ```
-
-## Page load
-
-```ts
-// app/chat/[id]/page.tsx
-import { loadChat } from "@twigg/ai-sdk";
-
-export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const messages = await loadChat({ externalId: id }); // UIMessage[], [] for a new chat
-  return <Chat id={id} initialMessages={messages} />;
-}
-```
-
-## Client
-
-Standard `useChat`. Since the history is on Twigg, the transport only needs the new message:
 
 ```tsx
+// app/chat/[id]/page.tsx: the chat as useChat wants it, from Twigg
+const messages = await loadUIMessages(twigg, id, { namespace: namespace("users", user.id), tools });
+return <Chat id={id} initialMessages={messages} />;
+
+// app/chat/[id]/chat.tsx: plain useChat, sending only the new message
 const { messages, sendMessage } = useChat({
   id,
   messages: initialMessages,
-  transport: new DefaultChatTransport({
-    api: "/api/chat",
-    prepareSendMessagesRequest: ({ id, messages }) => ({ body: { id, message: messages.at(-1) } }),
-  }),
+  transport: new DefaultChatTransport({ api: "/api/chat", prepareSendMessagesRequest: twiggRequest }),
+  sendAutomaticallyWhen: twiggSendAutomaticallyWhen, // continue after approvals and client tools
 });
 ```
 
-Sending the whole `messages` array also works: the provider sends Twigg only what came after the
-model's last turn.
+That is the whole integration. [`examples/no-database`](../../examples/no-database) is Vercel's
+own persistence example ported this way, with its chat store and Redis deleted.
 
-## Compared with the AI SDK persistence guide
+## The native route
 
-The [message persistence guide](https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-message-persistence)
-has you build a chat store. With Twigg it goes away:
+### `twiggRequest` (client)
 
-```diff
-  export async function POST(req: Request) {
-    const { message, id } = await req.json();
--   const previousMessages = await loadChat(id);
--   const messages = [...previousMessages, message];
--   const validatedMessages = await validateUIMessages({ messages, tools });
+A `prepareSendMessagesRequest` that sends the chat id, the latest message, and useChat's `trigger`
+and `messageId`. Twigg has the rest. It imports nothing, so it adds nothing to the client bundle.
 
-    const result = streamText({
--     model: "anthropic/claude-sonnet-5-5",
--     messages: await convertToModelMessages(validatedMessages),
-+     model: twigg("claude-sonnet-5-5", { externalId: id }),
-+     messages: await convertToModelMessages([message]),
-      tools,
-    });
+### `readChatRequest(req, twigg, { namespace, tools })` (server)
 
-    return createUIMessageStreamResponse({
-      stream: toUIMessageStream({
-        stream: result.stream,
--       originalMessages: messages,
--       onEnd: ({ messages }) => saveChat({ chatId: id, messages }),
-      }),
-    });
-  }
-```
+Works out the turn the request asks for and returns `{ id, request, replyId, kind, message, tools }`.
+Spread `request` into `runToolsByExternalId` (it carries the input, your `tools` and the
+namespace); pass the whole result to the stream as `{ chat }`.
 
-Plus the parts not shown: no `createChat`, no `saveChat`, no database schema or migrations, and
-no trimming when a chat outgrows the context window.
+- **`namespace` is required**: the user's own, such as `namespace("users", user.id)`. A chat id
+  from another namespace is answered 404 before anything else is read, as if it did not exist,
+  and new chats are created in it. The browser chooses chat ids, so this is what keeps users
+  apart.
+- **`tools`** are the turn's tools. Besides going into `request`, they decide what a browser may
+  answer: outputs only for client-side tools (no `run`), approvals only for tools that run here.
 
-## Options
+- **A new message** becomes a prompt with its attachments (useChat's data URLs, inline), stored
+  with the message's id so a reload returns the same id. A repeated request is idempotent.
+- **`regenerate()`** answers the last message again; **`sendMessage({ text, messageId })`** on the
+  last message edits it. Both reach the latest turn only: an older message is refused with 409.
+  A retry (`regenerate()`) of a message that never reached Twigg, after a failed send, sends it.
+- **Tool answers** continue the turn: approval responses for pending calls of tools that run
+  here, outputs for pending calls of client-side tools, named after the stored call. Anything
+  else in the message is ignored: a browser cannot invent calls, answer for a server tool, or
+  rewrite what is stored.
+- **A turn still running** (a reload cut it off, a double submit) is waited for, up to
+  `waitForRunning` (30 s), so the new message follows it instead of failing.
+
+A request to refuse throws `ChatRequestError`, with `status` and `toResponse()`:
 
 ```ts
-twigg(modelId, {
-  externalId: "your-chat-id",   // or chatId: Twigg's own id
-  chat: { namespace: "acme/user-42", title: "Billing question" }, // used when the chat is created
-  messageId: message.id,        // useChat's message id: dedupes retries, keeps ids stable
-  reasoningEffort: "low",        // off | low | medium | high | x_high | max
+try {
+  chat = await readChatRequest(req, twigg, { namespace, tools });
+} catch (error) {
+  if (error instanceof ChatRequestError) return error.toResponse();
+  throw error;
+}
+```
+
+### `toUIMessageStreamResponse(run, options)` (server)
+
+Streams a tool loop (`runToolsByExternalId`) or a single turn (`responses.createByExternalId`) as
+useChat's UI message stream: text, reasoning, tool input and output, approval requests, a step per
+turn, compaction status, errors that say what to do next. Options:
+
+- `chat`: what `readChatRequest` returned. The answer streams into its `replyId`, and calls of
+  tools that run here are marked `providerExecuted`, so the browser waits only for its own.
+- `messageMetadata(summary)`: metadata on finish. Default `{ model, cost, costCurrency }`.
+- `waitUntil`: `after` on Next.js. The turn finishes, and is stored, even if the browser leaves.
+- `onError(error)`: the text shown for an error.
+
+`toUIMessageStream` returns the chunks instead, for `createUIMessageStream` and friends.
+
+### `loadUIMessages(twigg, id, options?)` (server)
+
+The chat as `UIMessage[]` for `useChat({ messages })`; `[]` for a chat that does not exist yet.
+Prompts keep the ids they were sent with, answers are `replyId(promptId)` as they streamed, tool
+calls are merged with their results (or shown as denied), and images come back as data URLs.
+
+- `namespace`: return `[]` unless the chat is in this namespace. **Always pass it when the id comes
+  from a URL**, so one user cannot read another's chat by guessing its id.
+- `tools`: the route's tools. Calls the server ran show as it streamed them, and a call still
+  waiting for approval comes back as an approval request, so its buttons survive a reload.
+- `messageMetadata({ role, createdAt })`: rebuild metadata, such as a timestamp, from history.
+- `media: "none"`: leave attachments out.
+
+### Stopping and resuming
+
+A turn is not tied to the request that started it: closing the tab, reloading or losing the
+connection leaves it running, and its answer is stored. So:
+
+- **Stop** is a request of its own: `stopChat(twigg, id, { namespace })`, from a
+  `DELETE /api/chat/[id]/stream` route that the Stop button calls. useChat's own `stop()` only
+  closes the browser's connection: the turn would carry on, and be billed, to the end.
+- **Resume** after a reload: on the page, check `isChatRunning(twigg, id, { namespace })` *before*
+  loading the messages, pass it to useChat as `resume`, and drop the running turn's partial
+  answer (`dropRunningAnswer(messages)`). Answer useChat's `GET /api/chat/[id]/stream` with
+  `resumeUIMessageStream(twigg, id, { namespace, tools })`: it follows the turn through its tool
+  loop and streams the answer whole when done, sending keep-alives meanwhile. Its `timeout`
+  (default 240 s) should sit under the route's `maxDuration`.
+
+### Tools and approvals
+
+Tools are `@twigg/sdk` tools (Zod or JSON Schema), run by the tool loop in your route:
+
+```ts
+const deleteFile = tool({
+  name: "delete_file",
+  input: z.object({ path: z.string() }),
+  needsApproval: true, // or a function of the input
+  run: ({ path }) => fs.rm(path),
 });
 ```
 
-Any of these can be overridden per call with `providerOptions: { twigg: { ... } }`.
+- A tool with `needsApproval` pauses the turn (the whole step, other calls included): useChat
+  gets an approval request, and `addToolApprovalResponse` answers it. The approved call runs with
+  the arguments the model sent; a denial goes back to the model with its reason.
+- A tool without `run` is answered in the browser: useChat's `onToolCall` and `addToolOutput`.
+- Use `sendAutomaticallyWhen: twiggSendAutomaticallyWhen` for both. It continues once every call
+  waiting on the browser is answered, including steps that mix them with server tools, which the
+  AI SDK's own `lastAssistantMessageIsComplete...` helpers wait on forever.
+- In the UI, tool parts are `tool-<name>`, as with `streamText`.
 
-`modelId` is a Twigg catalogue name (`claude-sonnet-5-5`, `gpt-6-luna`, `fireworks/kimi-k3`; see
-`await twigg.models()`). Gateway-style ids for first-party models, such as
-`anthropic/claude-sonnet-5.5` or `google/gemini-3.1-flash-lite`, are matched to the catalogue
-for you.
+### Users and chat lists
 
-`createTwigg({ apiKey, baseURL, ... })` makes a provider with its own client. `twigg.client` is
-the underlying [`@twigg/sdk`](https://www.npmjs.com/package/@twigg/sdk) client, for importing
-history, usage reports and namespace configuration.
+`namespace("users", user.id)` builds a namespace, one segment per part. Ids that are not already
+valid segments are escaped, never merged, so two users never share a namespace, and an empty
+id throws. Chats are created in the namespace `readChatRequest` was given; an id already used in
+another namespace is refused.
+`listChats(twigg, { namespace, limit })` lists them, newest first, for a sidebar.
 
-Each step's `providerMetadata.twigg` carries `runId`, `chatId`, `cost` and `costCurrency`.
+### Moving an existing app
 
-## Users and chat lists
+`importUIMessages(twigg, id, messages)` stores a conversation from your own database as a chat's
+history. It only writes to an empty chat, so calling it before the first Twigg turn of every
+migrated chat is safe. Imported messages get new ids, and reasoning and files are not imported.
 
-Put each user's chats in their own namespace, and check it when reading, since chat ids usually
-come from the URL:
+### Compaction
 
-```ts
-import { namespace, twigg } from "@twigg/ai-sdk";
+When a chat outgrows the model's window, Twigg summarises older messages before the turn runs.
+The stream sends a transient `data-twigg-compacting` part meanwhile; show it with useChat's
+`onData`.
 
-const ns = namespace("users", session.user.id);            // "users/<id>", cleaned to valid characters
+## The provider: `@twigg/ai-sdk/provider`
 
-twigg(model, { externalId: id, chat: { namespace: ns } }); // Twigg refuses writes from another namespace
-await twigg.loadChat(id, { namespace: ns });               // [] for someone else's chat
-await twigg.listChats({ namespace: ns, limit: 30 });       // for the sidebar, newest first
-```
-
-## Stable message ids
-
-Pass `messageId: message.id` and give the answer a matching id when streaming:
-
-```ts
-import { replyId } from "@twigg/ai-sdk";
-
-toUIMessageStream({ stream: result.stream, generateMessageId: () => replyId(message.id) });
-```
-
-`loadChat` then returns every message under the id it streamed with, so anything you key by
-message id (votes, feedback, bookmarks) survives a reload. The same `messageId` is the request's
-idempotency key: a retried or duplicated request returns the first answer instead of running a
-second turn.
-
-## Compaction
-
-When Twigg summarises earlier messages before a turn, the answer carries a `custom` part with
-`kind: "twigg.compacting"`. Render it as a status line if you want one:
-
-```tsx
-if (part.type === "custom" && part.kind === "twigg.compacting") return <Status>Summarising earlier messages…</Status>;
-```
-
-## Regenerate and edit
-
-The latest turn can be regenerated or edited. Pass useChat's `trigger` and `messageId` through to
-the route, and let `turnTrigger()` read them:
+For AI SDK Core and agents: a model bound to a Twigg chat, so each call sends only what is new.
 
 ```ts
-// client
-prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
-  body: { id, message: messages.at(-1), trigger, messageId, ...body },
-}),
+import { twigg } from "@twigg/ai-sdk/provider";
 
-// route
-const { id, message, trigger, messageId } = await req.json();
-model: twigg(model, { externalId: id, messageId: message.id, trigger: turnTrigger({ trigger, messageId, message }) }),
-```
-
-`regenerate()` answers the last prompt again; `sendMessage({ text, messageId })` on the last user
-message replaces it. Both are destructive on Twigg: the old answer, and for an edit the old prompt,
-are deleted. Only the latest turn can be rewound, so **offer these actions on the last messages
-only**. For an older message the call fails with an `APICallError` (status 422) before anything is
-sent; reload the chat with `loadChat` if the screen got out of step.
-
-Pass `message` to `turnTrigger()` as well. useChat also sends `submit-message` with a `messageId`
-when it continues a turn after a tool approval or a client-side tool output; with the message,
-`turnTrigger()` can tell that apart from an edit. (The provider also never treats a request with
-only tool results as an edit.)
-
-## Twigg holds the conversation
-
-Twigg is the source of truth. Changing `messages` on the client (`setMessages`, deleting a
-message) does not change what Twigg stores, and the next turn still sees the stored history.
-Regenerate and edit are the only ways to change it.
-
-## Tools
-
-Tools work as usual, with `execute` on the server or `addToolOutput` on the client. Inside a
-tool loop each step sends Twigg only the tool results, and the calls and results are stored
-with the chat, so `loadChat` returns them as tool parts.
-
-`toolChoice` is passed through (`auto`, `none`, `required`, or a named tool). Claude models cannot
-be forced to call a tool, so Twigg runs those turns as `auto` and the call carries a
-`toolChoice` warning. If the model then answers in text, the AI SDK throws its usual
-`ToolChoiceViolationError`, as it would for any provider that ignored the choice.
-
-## Structured output
-
-`Output.object()`, `Output.array()` and the other schema outputs use each model's native
-structured outputs through Twigg. The JSON streams as ordinary text, and the AI SDK parses and
-validates it as usual:
-
-```ts
-const { output } = await generateText({
-  model: twigg("gpt-6-luna", { externalId: id }),
-  output: Output.object({ schema: z.object({ name: z.string(), age: z.number() }) }),
-  prompt: "Invent a person",
+const { text } = await generateText({
+  model: twigg("claude-haiku-5-5", { chatId: "job-42" }), // your id; created on first use
+  prompt: "Summarise yesterday's sales.",
 });
+// Later, on any model, with no history sent:
+await generateText({ model: twigg("gpt-6-luna", { chatId: "job-42" }), prompt: "And the trend?" });
 ```
 
-A model without structured outputs answers in free text and the call carries a `responseFormat`
-warning. Twigg needs a schema whose root is an object; JSON mode with no schema is reported as
-unsupported.
+- **The chat:** `chatId` (your id) on the model, or `providerOptions: { twigg: { chatId } }` per
+  call. `chat: { namespace, title }` describes it on creation. `twiggChatId` takes Twigg's own id.
+- **What is sent:** everything after the last assistant message (the new prompt, or tool results
+  inside a loop), plus the system prompt. Earlier messages in the prompt are not sent: Twigg
+  already has the chat's history. To bring in history Twigg does not have, use `importUIMessages`.
+- **Tools and agents:** `streamText` tools, multi-step loops, `ToolLoopAgent` and tool approvals
+  work as with any provider. See [`examples/agent`](../../examples/agent).
+- **`messageId`** makes a call idempotent (a repeat returns the first answer) and is stored with
+  the prompt. **`trigger: "regenerate" | "edit"`** rewinds the latest turn first.
+- **Structured output** (`Output.object()` and friends) uses each model's native structured
+  outputs; a model without them answers in text with a warning. **`toolChoice`** is passed
+  through; Claude models cannot be forced and warn. **`reasoning`** maps to Twigg's reasoning
+  effort (`reasoningEffort` overrides it).
+- **Cost** per step is in `providerMetadata.twigg.cost`, with `runId`, `chatId` and notices.
+- **Errors** are `APICallError`s whose message says what to do next. Rate limits, a busy chat
+  and server errors are retried by the Twigg client (honouring Retry-After), not twice.
+- **Attachments** are checked against the model's limits before sending; one that does not fit
+  fails with a 413 naming the file and the limit.
+- Models are Twigg catalogue names (`twigg.models()`); gateway ids such as
+  `anthropic/claude-sonnet-5.5` are matched to them. Models serialize across workflow steps
+  without the API key.
 
-## Reasoning
+## Limitations
 
-The AI SDK's `reasoning` setting (`"low"`, `"high"`, `"xhigh"`, ...) maps to Twigg's reasoning
-effort; the `reasoningEffort` provider option overrides it.
-
-## Warnings, notices and errors
-
-- **Warnings.** When a model cannot honour something the call asked for (structured output, a
-  forced tool, a reasoning level, an attachment), the AI SDK gets a standard warning.
-- **Notices.** Routine notes from Twigg, such as reasoning stripped on a model switch or the model
-  a router chose, go to `providerMetadata.twigg.notices` instead of the warning log.
-- **Errors** are the AI SDK's `APICallError`, with Twigg's `code`, `hint` and `details` in
-  `data`, and a message that says what to do next. The Twigg client already retries rate limits,
-  server errors and network failures (`maxRetries` on `createTwigg`, default 2, honouring
-  Retry-After), so those reach the AI SDK as not retryable and are not retried a second time. A
-  busy chat (409 `chat_busy`) is the one error the AI SDK retries.
-- **Attachments** are checked against the model's limits (type, size, count) from the catalogue
-  before anything is sent. One that does not fit fails with an `APICallError` (status 413, code
-  `media_rejected`) naming the file and the limit, instead of reaching a model that cannot read
-  it. URLs are downloaded by the AI SDK first and checked the same way.
-
-## Not supported yet
-
-- **Rewinding older turns.** Only the latest turn can be regenerated or edited (see above).
-- **One-off calls.** A Twigg model is bound to a chat. For calls with no conversation (titles,
-  classification), use any other provider.
-- **Sampling settings.** `temperature`, `topP`, `topK`, `seed`, `stopSequences` and the penalties
-  are not part of the Twigg API. They are reported as warnings and ignored.
-- **Attachments in `loadChat`.** Images are sent to the model and stored, but `loadChat`
-  returns the text of past messages only.
-- **Message metadata on reload.** Metadata you attach while streaming, such as the model or
-  cost, is not returned by `loadChat`.
+- **Regenerate and edit reach the latest turn only.** Offer them on the last message.
+- **A resumed answer arrives whole** when its turn finishes, not token by token.
+- **Metadata from streaming is not stored.** Rebuild it on load with `messageMetadata`; model and
+  cost per message after a reload are not available yet.
+- **The provider sends only what follows the last assistant message.** Twigg's stored history,
+  not the prompt array, is the conversation, so earlier messages in the prompt are not sent and
+  `setMessages` on the client does not change what is stored.
+- **Sampling settings** (`temperature`, `topP`, `seed`, `stopSequences`, penalties) are not part
+  of the Twigg API; the provider warns and ignores them.
+- **One-off calls** with no conversation (titles, classification) fit any other provider better.
 
 ## License
 

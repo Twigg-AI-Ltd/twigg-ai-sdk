@@ -1,5 +1,11 @@
 # Is it simpler? Three comparisons
 
+> **Note (2026-12-01):** written for the provider-only version of `@twigg/ai-sdk`
+> (`externalId`, `loadChat`, `turnTrigger`, and the `next-chat`/`next-chat-sdk` examples, since
+> removed). The recommended route for chat apps is now the native one, shown in
+> `examples/no-database`; see `docs/native-integration.md`. The findings below still hold for the
+> provider.
+
 Run on 2026-11-30 against the production Twigg API. Line counts exclude blank lines and comments.
 
 ## 1. Vercel's chatbot template, ported to Twigg

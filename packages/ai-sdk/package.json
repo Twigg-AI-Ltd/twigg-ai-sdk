@@ -1,35 +1,62 @@
 {
   "name": "@twigg/ai-sdk",
   "version": "0.1.0",
-  "description": "Twigg provider for the Vercel AI SDK: stored conversations, context assembly and compaction, any model per turn, cost per turn.",
+  "description": "Twigg for the Vercel AI SDK: useChat backed by Twigg, with no database. Stored conversations, context assembly and compaction, any model per turn, cost per turn.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./provider": {
+      "types": "./dist/provider/index.d.ts",
+      "import": "./dist/provider/index.js"
+    }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "llms.txt"
+  ],
   "sideEffects": false,
-  "keywords": ["ai", "ai-sdk", "vercel", "twigg", "chat", "memory", "persistence", "llm"],
+  "keywords": [
+    "ai",
+    "ai-sdk",
+    "vercel",
+    "useChat",
+    "chat-history",
+    "memory",
+    "context",
+    "persistence",
+    "twigg",
+    "llm",
+    "agents"
+  ],
   "homepage": "https://twigg.ai",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc",
     "test": "vitest run",
     "check": "tsc && vitest run",
     "live": "tsx --env-file=../../.env test/live.ts"
   },
   "peerDependencies": {
+    "@twigg/sdk": "^0.6.0",
     "ai": "^7.0.0"
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.0",
-    "@ai-sdk/provider-utils": "^5.0.0",
-    "@twigg/sdk": "^0.5.0"
+    "@ai-sdk/provider-utils": "^5.0.0"
   },
   "devDependencies": {
+    "@twigg/sdk": "^0.6.0",
     "@types/node": "^22.0.0",
     "ai": "7.0.185",
     "tsx": "^4.0.0",
