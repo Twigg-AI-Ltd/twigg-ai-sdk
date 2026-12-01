@@ -31,7 +31,7 @@ export async function POST(req: Request) {
       // Twigg refuses to write to an existing chat from another namespace.
       chat: { namespace: await userNamespace(), ...(title ? { title } : {}) },
       messageId: message.id, // a repeated request returns the first answer
-      trigger: turnTrigger({ trigger, messageId }), // regenerate or edit the latest turn
+      trigger: turnTrigger({ trigger, messageId, message }), // regenerate or edit the latest turn
     }),
     system: "You are a helpful assistant. Keep answers short.",
     messages: await convertToModelMessages([message], { tools }),

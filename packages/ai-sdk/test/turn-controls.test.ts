@@ -181,6 +181,45 @@ describe("regenerate and edit", () => {
     expect(turnTrigger({ trigger: "submit-message" })).toBeUndefined();
   });
 
+  it("turnTrigger tells a tool-approval continuation from an edit", () => {
+    // useChat continues a turn after an approval with the assistant message's id.
+    const reply = { id: "u2-reply", role: "assistant" };
+    expect(turnTrigger({ trigger: "submit-message", messageId: "u2-reply", message: reply })).toBeUndefined();
+    const edited = { id: "u2", role: "user" };
+    expect(turnTrigger({ trigger: "submit-message", messageId: "u2", message: edited })).toBe("edit");
+  });
+
+  it("tool results after an approval continue the turn, even when marked as an edit", async () => {
+    const { twigg, requests, sent } = api(sse(text("It is 12°C.")), routes);
+    const run = tool({
+      inputSchema: jsonSchema({ type: "object", properties: { city: { type: "string" } } }),
+      needsApproval: true,
+      execute: async () => ({ celsius: 12 }),
+    });
+    // What the route used to build from useChat's approval re-send: trigger "edit" and the
+    // assistant message's id.
+    const r = await generateText({
+      model: twigg("x", { externalId: "chat-1", messageId: "u2-reply", trigger: "edit" }),
+      tools: { weather: run },
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "tool-call", toolCallId: "t1", toolName: "weather", input: { city: "Leeds" } },
+            { type: "tool-approval-request", approvalId: "a1", toolCallId: "t1" },
+          ],
+        },
+        { role: "tool", content: [{ type: "tool-approval-response", approvalId: "a1", approved: true }] },
+      ],
+    });
+    expect(r.text).toBe("It is 12°C.");
+    expect(sent()).not.toHaveProperty("trigger");
+    expect(sent()?.input).toEqual([
+      expect.objectContaining({ type: "tool_result", tool_use_id: "t1", text: '{"celsius":12}' }),
+    ]);
+    expect(requests.some((q) => q.path.endsWith("/history"))).toBe(false);
+  });
+
   it("regenerate rewinds to the last prompt's part id with no new input", async () => {
     const { twigg, sent } = api(sse(text("again")), routes);
     const r = await generateText({
@@ -255,5 +294,80 @@ describe("errors", () => {
         /Top up/.test(e.message) &&
         (e.data as { code: string }).code === "insufficient_balance",
     );
+  });
+
+  it("only a busy chat is left for the AI SDK to retry; the Twigg client retried the rest", async () => {
+    const busy = api({ status: 409, error: { code: "chat_busy", message: "A turn is running." } });
+    const limited = api({ status: 429, error: { code: "rate_limited", message: "Slow down." } });
+    const opts = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "p" }] }] };
+    const errorOf = (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e as APICallError);
+    const b = await errorOf(busy.twigg("x", { chatId: "c" }).doGenerate(opts));
+    const l = await errorOf(limited.twigg("x", { chatId: "c" }).doGenerate(opts));
+    expect(b?.isRetryable).toBe(true);
+    expect(b?.message).toMatch(/Another turn is running/);
+    expect(l?.isRetryable).toBe(false);
+    expect(l?.message).toMatch(/Wait a moment/);
+  });
+
+  it("say what to do next when the API sends no hint", async () => {
+    const { twigg } = api({ status: 402, error: { code: "insufficient_balance", message: "Balance too low." } });
+    const call = generateText({ model: twigg("x", { chatId: "c" }), prompt: "p", maxRetries: 0 });
+    await expect(call).rejects.toThrow(/Add credit/);
+  });
+});
+
+describe("attachments", () => {
+  const policy = (mime_types: string[], max: number) => ({ mime_types, max_bytes_per_attachment: max });
+  const models = [
+    {
+      name: "vision",
+      media: {
+        configured: true,
+        max_attachments_per_part: 4,
+        user: policy(["image/*"], 4),
+        assistant: policy([], 0),
+        tool_result: policy([], 0),
+      },
+    },
+  ];
+  const image = (bytes: number, mediaType = "image/png") => ({
+    role: "user" as const,
+    content: [
+      { type: "text" as const, text: "what is this?" },
+      { type: "file" as const, mediaType, data: new Uint8Array(bytes) },
+    ],
+  });
+
+  it("one that fits is sent", async () => {
+    const { twigg, sent } = api(sse(text("a cat")), { "/models": models });
+    await generateText({ model: twigg("vision", { chatId: "c" }), messages: [image(3)] });
+    expect(sent()?.input).toEqual([expect.objectContaining({ media: [expect.objectContaining({ mime: "image/png" })] })]);
+  });
+
+  it.each([
+    ["too large", image(5), /at most 4/],
+    ["the wrong type", image(3, "application/pdf"), /does not accept application\/pdf/],
+  ])("one %s is refused before anything is sent", async (_, message, why) => {
+    const { twigg, requests } = api(sse(text("never")), { "/models": models });
+    const call = generateText({ model: twigg("vision", { chatId: "c" }), messages: [message], maxRetries: 0 });
+    await expect(call).rejects.toSatisfy(
+      (e) =>
+        APICallError.isInstance(e) &&
+        e.statusCode === 413 &&
+        !e.isRetryable &&
+        why.test(e.message) &&
+        /pick a model that accepts it/.test(e.message),
+    );
+    expect(requests.some((r) => r.path.endsWith("/responses"))).toBe(false);
+  });
+
+  it("text-only turns do not fetch the catalogue, and a model missing from it is left to the API", async () => {
+    const plain = api(sse(text("hi")), { "/models": models });
+    await generateText({ model: plain.twigg("vision", { chatId: "c" }), prompt: "hello" });
+    expect(plain.requests.some((r) => r.path === "/models")).toBe(false);
+
+    const unknown = api(sse(text("ok")), { "/models": models });
+    await generateText({ model: unknown.twigg("other", { chatId: "c" }), messages: [image(50)] });
+    expect(unknown.sent()?.input).toHaveLength(1);
   });
 });

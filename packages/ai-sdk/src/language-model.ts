@@ -22,12 +22,14 @@ import {
   type OpenChatRequest,
   type ReasoningEffort,
   type ResponseStream,
+  type SubmittedPart,
   Twigg,
   TwiggError,
   type Usage,
+  media,
 } from "@twigg/sdk";
 import { newInput, stepIndex, toTools } from "./convert-prompt.js";
-import { resolveModelId } from "./models.js";
+import { findModel, resolveModelId } from "./models.js";
 
 /** Which Twigg chat a model instance talks to. Set one of the two. */
 export interface TwiggChatSettings {
@@ -149,15 +151,23 @@ export class TwiggLanguageModel implements LanguageModelV4 {
       ...responseFormat(options.responseFormat, warnings),
     };
 
-    if (target.trigger) {
+    // An edit replaces the last prompt, so it must carry one. A request with only tool results
+    // continues the turn: useChat sends those (after a tool approval or a client-side tool
+    // output) as "submit-message" with a messageId, which reads like an edit but is not.
+    const trigger =
+      target.trigger === "edit" && !input.some((p) => p.type === "prompt")
+        ? undefined
+        : target.trigger;
+
+    if (trigger) {
       const prompt = await this.lastPrompt(ref);
       const stored = (prompt?.client_data as { messageId?: string } | null | undefined)?.messageId;
       if (!prompt || (target.messageId && stored && stored !== target.messageId))
         throw rewindError(body, prompt ? "stale" : "empty");
-      body.trigger = target.trigger;
+      body.trigger = trigger;
       body.message_id = prompt.id;
       // Regenerate answers the stored prompt again; edit sends the new one in its place.
-      if (target.trigger === "regenerate") body.input = [];
+      if (trigger === "regenerate") body.input = [];
       // No idempotency key: regenerating the same message twice must run twice.
     } else {
       if (input.length === 0)
@@ -165,6 +175,9 @@ export class TwiggLanguageModel implements LanguageModelV4 {
       if (target.messageId)
         body.idempotency_key = idempotencyKey(ref, target.messageId, stepIndex(options.prompt));
     }
+
+    const problems = await mediaProblems(body.model, body.input, this.client());
+    if (problems.length) throw mediaError(body, problems);
 
     const streamOptions = { signal: options.abortSignal, abortRun: true };
     const stream: ResponseStream =
@@ -408,15 +421,50 @@ export class TwiggLanguageModel implements LanguageModelV4 {
   }
 }
 
-/** Which Twigg rewind a useChat request asks for, from the `trigger` and `messageId` it sends. */
+/**
+ * Which Twigg rewind a useChat request asks for, from the `trigger` and `messageId` it sends.
+ * Pass the request's message too: useChat also sends "submit-message" with a `messageId` when it
+ * continues a turn after a tool approval or a client-side tool output, and that message is the
+ * assistant's, not an edited user message.
+ */
 export function turnTrigger(request: {
   trigger?: string;
   messageId?: string | null;
+  message?: { id: string; role: string };
 }): "regenerate" | "edit" | undefined {
   if (request.trigger === "regenerate-message") return "regenerate";
-  // sendMessage({ text, messageId }) replaces that message: an edit.
-  if (request.trigger === "submit-message" && request.messageId) return "edit";
+  // sendMessage({ text, messageId }) replaces that user message: an edit.
+  if (request.trigger === "submit-message" && request.messageId) {
+    const m = request.message;
+    if (m && (m.role !== "user" || m.id !== request.messageId)) return undefined;
+    return "edit";
+  }
   return undefined;
+}
+
+/** Attachments this model would refuse, checked against its catalogue limits before sending. */
+async function mediaProblems(model: string, input: SubmittedPart[], client: Twigg): Promise<string[]> {
+  const prompts = input.filter(
+    (p): p is Extract<SubmittedPart, { type: "prompt" }> => p.type === "prompt" && !!p.media?.length,
+  );
+  if (!prompts.length) return [];
+  // Without the catalogue (unknown model, or it failed to load) the API still checks.
+  const entry = await findModel(model, client);
+  if (!entry) return [];
+  return prompts.flatMap((p) => media.check(entry, p.media ?? []));
+}
+
+function mediaError(body: Body, problems: string[]): APICallError {
+  return new APICallError({
+    message:
+      `Twigg: ${problems.join("; ")}. Resize or convert the file, or pick a model that accepts ` +
+      "it (twigg.models() lists each model's media limits).",
+    url: "twigg:media-check",
+    requestBodyValues: { ...body, input: "[omitted: attachments]" },
+    statusCode: 413,
+    isRetryable: false,
+    data: { code: "media_rejected", problems },
+  });
 }
 
 const EFFORT: Record<string, ReasoningEffort | undefined> = {
@@ -548,23 +596,38 @@ function rewindError(body: Body, why: "stale" | "empty"): APICallError {
 function toApiError(error: unknown, body: Body): unknown {
   if (!(error instanceof TwiggError) || error instanceof APICallError) return error;
   const status = error.status;
+  const next = error.hint ?? nextStep(status, error.code);
   const message =
     error.code === "rewind_not_latest"
       ? rewindError(body, "stale").message
-      : `Twigg: ${error.message}${error.hint ? ` ${error.hint}` : ""}`;
+      : `Twigg: ${error.message}${next ? ` ${next}` : ""}`;
   return new APICallError({
     message,
     url: "https://api.twigg.ai/api/v1/.../responses",
     requestBodyValues: body,
     statusCode: status,
-    isRetryable:
-      status === undefined ||
-      status === 429 ||
-      status >= 500 ||
-      error.code === "chat_busy",
+    // The Twigg client already retried 429, 5xx and network failures (honouring Retry-After),
+    // so the AI SDK retrying them too would multiply the attempts. It does not retry a busy
+    // chat, so that one is left to the AI SDK.
+    isRetryable: error.code === "chat_busy",
     data: { code: error.code, hint: error.hint, details: error.details },
     cause: error,
   });
+}
+
+/** What to do about an error the API sent without a hint. */
+function nextStep(status: number | undefined, code: string): string | undefined {
+  if (code === "chat_busy")
+    return "Another turn is running on this chat. Wait for it to finish, or stop it, and send again.";
+  if (status === undefined) return "Could not reach Twigg. Check the network and try again.";
+  if (status === 401) return "Check TWIGG_API_KEY (or the apiKey passed to createTwigg).";
+  if (status === 402) return "The organisation's balance is too low. Add credit at twigg.ai, then try again.";
+  if (status === 403) return "This API key is not allowed to do that. Check its permissions at twigg.ai.";
+  if (status === 409) return "The chat changed under this request. Reload it with loadChat() and try again.";
+  if (status === 413) return "The request is too large. Send smaller or fewer attachments.";
+  if (status === 429) return "Too many requests. Wait a moment and try again.";
+  if (status >= 500) return "Twigg or the model provider failed. Try again shortly, or pick another model.";
+  return undefined;
 }
 
 /**

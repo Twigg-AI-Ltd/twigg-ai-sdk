@@ -27,7 +27,11 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Mes
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [messages]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and an effect must
+    // not return anything but a cleanup function.
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages]);
 
   async function send(text: string, images: Image[]) {
     const messageId = crypto.randomUUID().replaceAll("-", "");

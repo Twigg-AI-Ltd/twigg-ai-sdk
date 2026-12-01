@@ -33,7 +33,11 @@ export function Chat({ id, initialMessages }: { id: string; initialMessages: Cha
     onFinish: () => router.refresh(), // update the sidebar title
   });
 
-  useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [messages]);
+  useEffect(() => {
+    // A block body: newer browsers return a Promise from scrollIntoView, and an effect must
+    // not return anything but a cleanup function.
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [messages]);
   const busy = status === "submitted" || status === "streaming";
   // Twigg can rewind only the latest turn, so the actions go on the last messages only.
   const lastUser = messages.findLast((m) => m.role === "user")?.id;

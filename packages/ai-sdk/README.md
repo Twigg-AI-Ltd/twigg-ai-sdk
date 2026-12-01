@@ -185,7 +185,7 @@ prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
 
 // route
 const { id, message, trigger, messageId } = await req.json();
-model: twigg(model, { externalId: id, messageId: message.id, trigger: turnTrigger({ trigger, messageId }) }),
+model: twigg(model, { externalId: id, messageId: message.id, trigger: turnTrigger({ trigger, messageId, message }) }),
 ```
 
 `regenerate()` answers the last prompt again; `sendMessage({ text, messageId })` on the last user
@@ -193,6 +193,11 @@ message replaces it. Both are destructive on Twigg: the old answer, and for an e
 are deleted. Only the latest turn can be rewound, so **offer these actions on the last messages
 only**. For an older message the call fails with an `APICallError` (status 422) before anything is
 sent; reload the chat with `loadChat` if the screen got out of step.
+
+Pass `message` to `turnTrigger()` as well. useChat also sends `submit-message` with a `messageId`
+when it continues a turn after a tool approval or a client-side tool output; with the message,
+`turnTrigger()` can tell that apart from an edit. (The provider also never treats a request with
+only tool results as an edit.)
 
 ## Twigg holds the conversation
 
@@ -241,8 +246,14 @@ effort; the `reasoningEffort` provider option overrides it.
 - **Notices.** Routine notes from Twigg, such as reasoning stripped on a model switch or the model
   a router chose, go to `providerMetadata.twigg.notices` instead of the warning log.
 - **Errors** are the AI SDK's `APICallError`, with Twigg's `code`, `hint` and `details` in
-  `data`. Rate limits, busy chats and server errors are marked retryable; a bad key or a low
-  balance is not.
+  `data`, and a message that says what to do next. The Twigg client already retries rate limits,
+  server errors and network failures (`maxRetries` on `createTwigg`, default 2, honouring
+  Retry-After), so those reach the AI SDK as not retryable and are not retried a second time. A
+  busy chat (409 `chat_busy`) is the one error the AI SDK retries.
+- **Attachments** are checked against the model's limits (type, size, count) from the catalogue
+  before anything is sent. One that does not fit fails with an `APICallError` (status 413, code
+  `media_rejected`) naming the file and the limit, instead of reaching a model that cannot read
+  it. URLs are downloaded by the AI SDK first and checked the same way.
 
 ## Not supported yet
 
