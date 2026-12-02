@@ -10,8 +10,8 @@ records the cost, and the AI SDK renders it.
   Twigg with its chat store and Redis deleted. The headline demo.
 - [`examples/agent`](examples/agent): a `ToolLoopAgent` background job on the provider, with a tool
   approval, a model switch mid-run and the run read back afterwards.
-- [`docs`](docs): launch drafts (AI SDK community provider page, memory page entry, forum post),
-  the launch checklist, the native-route design and the comparison notes.
+- [`docs/vercel-ai-pr`](docs/vercel-ai-pr): drafts for the AI SDK docs (the community provider
+  page and the memory page entry).
 
 ```bash
 pnpm install
