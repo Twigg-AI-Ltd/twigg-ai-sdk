@@ -1,7 +1,7 @@
 import { APICallError } from "@ai-sdk/provider";
 import { generateText, jsonSchema, Output, streamText, tool } from "ai";
 import { describe, expect, it } from "vitest";
-import { createTwigg, turnTrigger } from "../src/index.js";
+import { createTwigg } from "../src/provider/index.js";
 
 type Event = { event: string; data: unknown };
 
@@ -175,20 +175,6 @@ describe("regenerate and edit", () => {
   };
   const routes = { "/chats/external/chat-1/history": history };
 
-  it("turnTrigger reads useChat's request", () => {
-    expect(turnTrigger({ trigger: "regenerate-message", messageId: "a" })).toBe("regenerate");
-    expect(turnTrigger({ trigger: "submit-message", messageId: "u2" })).toBe("edit");
-    expect(turnTrigger({ trigger: "submit-message" })).toBeUndefined();
-  });
-
-  it("turnTrigger tells a tool-approval continuation from an edit", () => {
-    // useChat continues a turn after an approval with the assistant message's id.
-    const reply = { id: "u2-reply", role: "assistant" };
-    expect(turnTrigger({ trigger: "submit-message", messageId: "u2-reply", message: reply })).toBeUndefined();
-    const edited = { id: "u2", role: "user" };
-    expect(turnTrigger({ trigger: "submit-message", messageId: "u2", message: edited })).toBe("edit");
-  });
-
   it("tool results after an approval continue the turn, even when marked as an edit", async () => {
     const { twigg, requests, sent } = api(sse(text("It is 12°C.")), routes);
     const run = tool({
@@ -199,7 +185,7 @@ describe("regenerate and edit", () => {
     // What the route used to build from useChat's approval re-send: trigger "edit" and the
     // assistant message's id.
     const r = await generateText({
-      model: twigg("x", { externalId: "chat-1", messageId: "u2-reply", trigger: "edit" }),
+      model: twigg("x", { chatId: "chat-1", messageId: "u2-reply", trigger: "edit" }),
       tools: { weather: run },
       messages: [
         {
@@ -223,7 +209,7 @@ describe("regenerate and edit", () => {
   it("regenerate rewinds to the last prompt's part id with no new input", async () => {
     const { twigg, sent } = api(sse(text("again")), routes);
     const r = await generateText({
-      model: twigg("x", { externalId: "chat-1", messageId: "u2", trigger: "regenerate" }),
+      model: twigg("x", { chatId: "chat-1", messageId: "u2", trigger: "regenerate" }),
       messages: [{ role: "user", content: "latest" }],
     });
     expect(r.text).toBe("again");
@@ -247,7 +233,7 @@ describe("regenerate and edit", () => {
   it("edit sends the new prompt in the old one's place, keeping the UI id", async () => {
     const { twigg, sent } = api(sse(text("edited")), routes);
     await generateText({
-      model: twigg("x", { externalId: "chat-1", messageId: "u2", trigger: "edit" }),
+      model: twigg("x", { chatId: "chat-1", messageId: "u2", trigger: "edit" }),
       messages: [{ role: "user", content: "latest, reworded" }],
     });
     expect(sent()).toMatchObject({
@@ -260,7 +246,7 @@ describe("regenerate and edit", () => {
   it("an older message is refused before anything is sent", async () => {
     const { twigg, requests } = api(sse(text("x")), routes);
     const call = generateText({
-      model: twigg("x", { externalId: "chat-1", messageId: "u1", trigger: "edit" }),
+      model: twigg("x", { chatId: "chat-1", messageId: "u1", trigger: "edit" }),
       messages: [{ role: "user", content: "older, reworded" }],
     });
     await expect(call).rejects.toSatisfy(
@@ -272,7 +258,7 @@ describe("regenerate and edit", () => {
   it("the API's rewind_not_latest gets the same explanation", async () => {
     const { twigg } = api({ status: 422, error: { code: "rewind_not_latest", message: "not latest" } }, routes);
     const r = streamText({
-      model: twigg("x", { externalId: "chat-1", messageId: "u2", trigger: "regenerate" }),
+      model: twigg("x", { chatId: "chat-1", messageId: "u2", trigger: "regenerate" }),
       messages: [{ role: "user", content: "latest" }],
       maxRetries: 0,
     });
@@ -296,14 +282,14 @@ describe("errors", () => {
     );
   });
 
-  it("only a busy chat is left for the AI SDK to retry; the Twigg client retried the rest", async () => {
+  it("nothing is left for the AI SDK to retry: the Twigg client retried what is worth it", async () => {
     const busy = api({ status: 409, error: { code: "chat_busy", message: "A turn is running." } });
     const limited = api({ status: 429, error: { code: "rate_limited", message: "Slow down." } });
     const opts = { prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "p" }] }] };
     const errorOf = (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e as APICallError);
     const b = await errorOf(busy.twigg("x", { chatId: "c" }).doGenerate(opts));
     const l = await errorOf(limited.twigg("x", { chatId: "c" }).doGenerate(opts));
-    expect(b?.isRetryable).toBe(true);
+    expect(b?.isRetryable).toBe(false);
     expect(b?.message).toMatch(/Another turn is running/);
     expect(l?.isRetryable).toBe(false);
     expect(l?.message).toMatch(/Wait a moment/);

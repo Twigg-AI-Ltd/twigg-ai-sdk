@@ -1,151 +1,206 @@
 ---
 title: Twigg
-description: Learn how to use the Twigg provider for the AI SDK.
+description: Learn how to use Twigg with the AI SDK, for chat apps with no database and for agents.
 ---
 
-# Twigg Provider
+# Twigg
 
-[Twigg](https://twigg.ai) is a hosted context store and context engine. It stores every
+[Twigg](https://twigg.ai) is a hosted context store that also runs the model. It stores every
 conversation (messages, tool calls and tool results), assembles and compacts the context for
 whichever model answers each turn, and records the cost of every turn. One Twigg key reaches
 models from Anthropic, OpenAI, Google, xAI and open-weight providers.
 
-The Twigg provider lets `useChat` apps and agents keep their conversations on Twigg instead of
-building a chat store, and switch models mid-conversation without moving history.
+The `@twigg/ai-sdk` package has two parts:
+
+- **A native route for chat apps.** `useChat` on the client; on the server, Twigg runs the turn
+  and stores it, and the route streams it in the AI SDK's UI message protocol. The app keeps no
+  chat store: it is the [message persistence](/docs/ai-sdk-ui/chatbot-message-persistence) pattern
+  with the database removed.
+- **A provider for AI SDK Core.** A language model bound to a Twigg conversation, for
+  `generateText`, `streamText`, `ToolLoopAgent` and background jobs. Each call sends only what is
+  new, and the conversation can continue on any model.
 
 ## Setup
 
-The Twigg provider is available in the `@twigg/ai-sdk` module. You can install it with:
-
 <Tabs items={['pnpm', 'npm', 'yarn', 'bun']}>
   <Tab>
-    <Snippet text="pnpm add @twigg/ai-sdk" dark />
+    <Snippet text="pnpm add @twigg/ai-sdk @twigg/sdk" dark />
   </Tab>
   <Tab>
-    <Snippet text="npm install @twigg/ai-sdk" dark />
+    <Snippet text="npm install @twigg/ai-sdk @twigg/sdk" dark />
   </Tab>
   <Tab>
-    <Snippet text="yarn add @twigg/ai-sdk" dark />
+    <Snippet text="yarn add @twigg/ai-sdk @twigg/sdk" dark />
   </Tab>
   <Tab>
-    <Snippet text="bun add @twigg/ai-sdk" dark />
+    <Snippet text="bun add @twigg/ai-sdk @twigg/sdk" dark />
   </Tab>
 </Tabs>
 
-## Provider Instance
+Set `TWIGG_API_KEY` in your environment.
 
-You can import the default provider instance `twigg` from `@twigg/ai-sdk`. It reads your API key
-from the `TWIGG_API_KEY` environment variable:
+## Chat apps
 
-```ts
-import { twigg } from '@twigg/ai-sdk';
+The route reads the request, runs the turn on Twigg and streams it back. There is no history to
+load or save: Twigg creates the chat on its first message and stores every turn.
+
+```ts filename="app/api/chat/route.ts"
+import {
+  ChatRequestError,
+  namespace,
+  readChatRequest,
+  toUIMessageStreamResponse,
+} from '@twigg/ai-sdk';
+import { Twigg } from '@twigg/sdk';
+import { after } from 'next/server';
+
+const twigg = new Twigg();
+
+export async function POST(req: Request) {
+  const user = await getSignedInUser(); // your auth
+
+  let chat;
+  try {
+    // A new message, regenerate, edit or tool answers. The namespace keeps users apart: a chat
+    // id from another namespace is answered 404.
+    chat = await readChatRequest(req, twigg, { namespace: namespace('users', user.id) });
+  } catch (error) {
+    if (error instanceof ChatRequestError) return error.toResponse();
+    throw error;
+  }
+
+  const run = twigg.responses.runToolsByExternalId(chat.id, {
+    ...chat.request,
+    model: 'claude-sonnet-5-5',
+    system: 'You are a helpful assistant.',
+  });
+
+  return toUIMessageStreamResponse(run, { chat, waitUntil: after });
+}
 ```
 
-For custom settings, use `createTwigg`:
+The page loads the chat from Twigg. Pass the user's namespace, so a guessed chat id loads as
+empty:
+
+```tsx filename="app/chat/[id]/page.tsx"
+import { loadUIMessages, namespace } from '@twigg/ai-sdk';
+
+const messages = await loadUIMessages(twigg, id, {
+  namespace: namespace('users', user.id),
+});
+return <Chat id={id} initialMessages={messages} />;
+```
+
+On the client, `useChat` sends only the new message:
+
+```tsx filename="app/chat/[id]/chat.tsx"
+import { useChat } from '@ai-sdk/react';
+import { twiggRequest } from '@twigg/ai-sdk';
+import { DefaultChatTransport } from 'ai';
+
+const { messages, sendMessage } = useChat({
+  id,
+  messages: initialMessages,
+  transport: new DefaultChatTransport({
+    api: '/api/chat',
+    prepareSendMessagesRequest: twiggRequest,
+  }),
+});
+```
+
+Also supported: tools (`@twigg/sdk` tools, passed to `readChatRequest`), including tools that need
+approval and client-side tools, continued with `sendAutomaticallyWhen: twiggSendAutomaticallyWhen`;
+`regenerate()` and editing the last message; stopping a turn (`stopChat`); resuming a turn after a
+reload (`resumeUIMessageStream`); a chat list (`listChats`); and importing conversations from an
+existing database (`importUIMessages`). Cost and model arrive in the message metadata. See the
+[package README](https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/tree/main/packages/ai-sdk) and the
+[no-database example](https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/tree/main/examples/no-database),
+which is the AI SDK's Next.js persistence example ported to Twigg.
+
+## Provider
+
+Import the default provider instance `twigg` from `@twigg/ai-sdk/provider`. It reads
+`TWIGG_API_KEY`:
 
 ```ts
-import { createTwigg } from '@twigg/ai-sdk';
+import { twigg } from '@twigg/ai-sdk/provider';
+```
+
+For other settings, use `createTwigg`:
+
+```ts
+import { createTwigg } from '@twigg/ai-sdk/provider';
 
 const twigg = createTwigg({
   apiKey: process.env.TWIGG_API_KEY,
-  baseURL: 'https://api.twigg.ai', // optional
+  baseURL: 'https://api.twigg.ai', // default
 });
 ```
 
-## Language Models
+### Language Models
 
-A Twigg model is bound to a conversation. Pass the model name from the
-[Twigg model catalogue](https://twigg.ai/models) and the chat to use:
-
-```ts
-const model = twigg('claude-sonnet-5-5', { externalId: chatId });
-```
-
-- `externalId`: your own id for the conversation, such as the `id` from `useChat`. The chat is
-  created on its first turn, so there is nothing to create or map in advance.
-- `chatId`: Twigg's own chat id, as an alternative to `externalId`.
-- `chat`: how to create the chat when `externalId` names none yet, for example
-  `{ namespace: 'acme/user-42', title: 'Billing' }`.
-- `reasoningEffort`: `off`, `low`, `medium`, `high`, `x_high` or `max`.
-
-Each of these can be set per call through `providerOptions.twigg`.
-
-Because Twigg stores the conversation, the provider sends Twigg only what came after the model's
-last turn: the new user message, or the tool results inside a tool loop. Earlier messages in the
-prompt are not sent again.
-
-### Example: chat route
-
-```ts filename="app/api/chat/route.ts"
-import { twigg } from '@twigg/ai-sdk';
-import {
-  convertToModelMessages,
-  createUIMessageStreamResponse,
-  streamText,
-  toUIMessageStream,
-} from 'ai';
-
-export async function POST(req: Request) {
-  const { id, message, model } = await req.json();
-
-  const result = streamText({
-    model: twigg(model, { externalId: id }),
-    messages: await convertToModelMessages([message]),
-  });
-
-  return createUIMessageStreamResponse({
-    stream: toUIMessageStream({ stream: result.stream }),
-  });
-}
-```
-
-### Example: loading a chat
-
-`loadChat` reads a conversation back as `UIMessage[]` for `useChat`, including tool calls and
-results. It returns an empty array for a chat that does not exist yet.
-
-```ts filename="app/chat/[id]/page.tsx"
-import { loadChat } from '@twigg/ai-sdk';
-
-export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const messages = await loadChat({ externalId: id });
-  return <Chat id={id} initialMessages={messages} />;
-}
-```
-
-### Example: agent
+A model takes a Twigg catalogue name, and the conversation it belongs to:
 
 ```ts
-import { twigg } from '@twigg/ai-sdk';
-import { ToolLoopAgent } from 'ai';
+const model = twigg('claude-haiku-5-5', { chatId: 'job-42' });
+```
 
-const agent = new ToolLoopAgent({
-  model: twigg('claude-haiku-5-5', { externalId: 'user-123' }),
+`chatId` is your own id for the conversation; Twigg creates it on first use. Pass
+`chat: { namespace, title }` to describe it on creation. Gateway-style ids such as
+`anthropic/claude-sonnet-5.5` are matched to catalogue names; `twigg.models()` lists the
+catalogue.
+
+```ts
+import { twigg } from '@twigg/ai-sdk/provider';
+import { generateText } from 'ai';
+
+await generateText({
+  model: twigg('claude-haiku-5-5', { chatId: 'job-42' }),
+  prompt: 'Remember the code word pineapple-42.',
 });
 
-await agent.generate({ prompt: 'Remember that my favorite editor is Neovim' });
-
-// Later, on any model:
-const { text } = await new ToolLoopAgent({
-  model: twigg('gpt-6-luna', { externalId: 'user-123' }),
-}).generate({ prompt: 'Which editor do I use?' });
+// Later, on another model. No history is sent: Twigg has it.
+const { text } = await generateText({
+  model: twigg('gpt-6-luna', { chatId: 'job-42' }),
+  prompt: 'What was the code word?',
+});
 ```
 
-## Provider Metadata
+Each call sends Twigg what follows the last assistant message in the prompt (the new message, or
+the tool results inside a tool loop) and the system prompt. Earlier messages are not sent, since
+Twigg already holds the conversation.
 
-Each step's `providerMetadata.twigg` contains the `runId`, `chatId`, `cost` (a decimal string)
-and `costCurrency` of the turn.
+### Provider Options
 
-## Model Capabilities
+Per call, under `providerOptions.twigg`:
 
-Twigg serves models from several providers. Text, streaming, tool calls, reasoning and image
-input are supported across the catalogue, subject to each model's own capabilities. Sampling
-settings (`temperature`, `topP`, `seed`, `stopSequences`), JSON `responseFormat` and `toolChoice`
-other than `auto` are not supported; the provider reports them as warnings.
+- **chatId** _string_: the conversation, when the model is not bound to one.
+- **messageId** _string_: an id for the message. A repeated call with the same id returns the first
+  answer instead of running again.
+- **trigger** _'regenerate' | 'edit'_: rewind the latest turn first.
+- **reasoningEffort** _string_: overrides the `reasoning` setting.
 
-## More
+### Provider Metadata
 
-- [`@twigg/ai-sdk` on npm](https://www.npmjs.com/package/@twigg/ai-sdk)
-- [Example Next.js chat app](https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/tree/main/examples/next-chat)
-- [Twigg documentation](https://twigg.ai/docs)
+`providerMetadata.twigg` carries `cost`, `costCurrency`, `runId`, `chatId` and `notices`
+(routine notes such as a context compaction).
+
+### Model Capabilities
+
+| Capability           | Supported | Notes                                                       |
+| -------------------- | --------- | ----------------------------------------------------------- |
+| Image input          | Yes       | Checked against the model's limits before sending           |
+| Tool usage           | Yes       | Including multi-step loops and tool approvals               |
+| Tool streaming       | Yes       |                                                             |
+| Structured output    | Yes       | Native, on models that support it; otherwise text and a warning |
+| `toolChoice`         | Yes       | Claude models cannot be forced; the call warns              |
+| Reasoning            | Yes       | The `reasoning` setting maps to Twigg's reasoning effort    |
+| Sampling settings    | No        | `temperature`, `topP`, `seed` and `stopSequences` warn and are ignored |
+| Embeddings, images   | No        |                                                             |
+
+## Limitations
+
+- Regenerating and editing reach the latest turn only.
+- Twigg's stored history is the conversation: changing `messages` on the client does not change it.
+- A model is bound to a conversation. One-off calls with no conversation fit another provider
+  better.

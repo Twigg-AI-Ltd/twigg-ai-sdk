@@ -1,4 +1,4 @@
-import { type ImportPart, type ImportResult, type OpenChatRequest, Twigg } from "@twigg/sdk";
+import type { ImportPart, ImportResult, OpenChatRequest, Twigg } from "@twigg/sdk";
 import type { UIMessage } from "ai";
 
 /** Twigg imports at most this many parts, into an empty chat, in one request. */
@@ -54,17 +54,19 @@ export function toImportParts(messages: UIMessage[]): ImportPart[] {
 }
 
 /**
- * Store an existing conversation as the history of the chat with this external id, so a chat
- * that started in your own database carries on in Twigg. Only an empty chat is written to: a
- * chat with history answers `{ skipped: true }` and nothing is stored, so retrying is safe.
+ * Store an existing conversation (such as rows from your own messages table) as the history of
+ * the chat with this id, so a chat that started in your database carries on in Twigg. Only an
+ * empty chat is written to: a chat with history answers `{ skipped: true }` and nothing is
+ * stored, so calling it before every request of a migrated chat is safe and cheap.
  *
- * Imported user messages get new ids from Twigg (import cannot carry your UI ids), so
- * `loadChat` returns them under those ids from then on.
+ * Imported user messages get new ids from Twigg (an import cannot carry your UI ids yet), so
+ * `loadUIMessages` returns them under those ids from then on.
  */
-export async function importChat(
-  externalId: string,
+export async function importUIMessages(
+  twigg: Twigg,
+  id: string,
   messages: UIMessage[],
-  options: { chat?: OpenChatRequest; client?: Twigg } = {},
+  options: { chat?: OpenChatRequest } = {},
 ): Promise<ImportResult> {
   const parts = toImportParts(messages);
   if (parts.length > IMPORT_LIMIT)
@@ -72,8 +74,7 @@ export async function importChat(
       `Twigg: this conversation has ${parts.length} parts and an import takes at most ${IMPORT_LIMIT}. ` +
         "Import the most recent ones, or start a new chat.",
     );
-  const twigg = options.client ?? new Twigg();
-  return twigg.chats.importByExternalId(externalId, {
+  return twigg.chats.importByExternalId(id, {
     parts,
     ...(options.chat ? { chat: options.chat } : {}),
   });

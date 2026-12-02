@@ -3,7 +3,8 @@ import { WORKFLOW_DESERIALIZE, WORKFLOW_SERIALIZE } from "@ai-sdk/provider-utils
 import type { HistoryPart, ImportPart } from "@twigg/sdk";
 import { generateText, jsonSchema, tool, type UIMessage, validateUIMessages } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTwigg, IMPORT_LIMIT, TwiggLanguageModel, toImportParts, toUIMessages } from "../src/index.js";
+import { IMPORT_LIMIT, importUIMessages, toImportParts, toUIMessages } from "../src/index.js";
+import { createTwigg, TwiggLanguageModel } from "../src/provider/index.js";
 
 const weather = tool({
   inputSchema: jsonSchema<{ city: string }>({ type: "object", properties: { city: { type: "string" } }, required: ["city"] }),
@@ -54,14 +55,14 @@ describe("workflow serialization", () => {
 
   it("round-trips the model without the API key, and the copy still works", async () => {
     const twigg = createTwigg({ apiKey: "secret-key-123", baseURL: "https://api.example.test", maxRetries: 0 });
-    const model = twigg("claude-haiku-5-5", { externalId: "chat-9", chat: { namespace: "users/u1" } });
+    const model = twigg("claude-haiku-5-5", { chatId: "chat-9", chat: { namespace: "users/u1" } });
 
     const serialized = TwiggLanguageModel[WORKFLOW_SERIALIZE](model);
     const json = JSON.stringify(serialized);
     expect(json).not.toContain("secret-key-123");
     expect(serialized).toMatchObject({
       modelId: "claude-haiku-5-5",
-      config: { chat: { externalId: "chat-9", chat: { namespace: "users/u1" } }, client: { baseURL: "https://api.example.test" } },
+      config: { chat: { chatId: "chat-9", chat: { namespace: "users/u1" } }, client: { baseURL: "https://api.example.test" } },
     });
 
     // A resumed step reads the key from the environment.
@@ -85,14 +86,14 @@ describe("workflow serialization", () => {
   });
 });
 
-describe("loadChat output", () => {
+describe("loadUIMessages output", () => {
   it("passes the AI SDK's own validation, with typed tools", async () => {
     const messages = toUIMessages(stored(toImportParts(conversation)));
     await expect(validateUIMessages({ messages, tools: { weather } })).resolves.toBeTruthy();
   });
 });
 
-describe("importChat", () => {
+describe("importUIMessages", () => {
   it("converts UIMessages to import parts", () => {
     expect(toImportParts(conversation)).toEqual([
       { type: "prompt", text: "Weather in Leeds and Oslo?" },
@@ -112,7 +113,7 @@ describe("importChat", () => {
         role: m.role,
         parts: m.parts
           .filter((p) => p.type !== "step-start")
-          // loadChat marks finished text "done"; the source rows may not say.
+          // loadUIMessages marks finished text "done"; the source rows may not say.
           .map((p) => ("toolCallId" in p ? { tool: p.toolCallId, state: p.state } : { type: p.type, text: "text" in p ? p.text : undefined })),
       }));
     expect(shape(loaded)).toEqual(shape(conversation));
@@ -125,6 +126,6 @@ describe("importChat", () => {
       role: "user",
       parts: [{ type: "text", text: `m${i}` }],
     }));
-    await expect(twigg.importChat("c", long)).rejects.toThrow(/at most 500/);
+    await expect(importUIMessages(twigg.client, "c", long)).rejects.toThrow(/at most 500/);
   });
 });

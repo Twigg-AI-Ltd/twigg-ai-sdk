@@ -1,0 +1,56 @@
+# @twigg/ai-sdk
+
+> Twigg for the Vercel AI SDK. Twigg is a hosted context store that also runs the model: it stores every message of a chat, assembles and compacts the context, runs any model per turn, and records cost. With @twigg/ai-sdk a useChat app needs no database: the route sends only the new message, and history loads from Twigg.
+
+Install: `npm install @twigg/ai-sdk @twigg/sdk ai @ai-sdk/react`. Needs TWIGG_API_KEY. Peer dependencies: `@twigg/sdk` ^0.6, `ai` ^7. Edge-compatible.
+
+## Choose
+
+- Chat UI (useChat, AI Elements, assistant-ui): import from `@twigg/ai-sdk` (native route). Recommended.
+- AI SDK Core (generateText, streamText, ToolLoopAgent, jobs): import `twigg` from `@twigg/ai-sdk/provider`.
+
+## Native route: the whole integration
+
+```ts
+// app/api/chat/route.ts
+import { ChatRequestError, namespace, readChatRequest, toUIMessageStreamResponse } from "@twigg/ai-sdk";
+import { Twigg } from "@twigg/sdk";
+import { after } from "next/server";
+const twigg = new Twigg();
+export async function POST(req: Request) {
+  let chat;
+  try { chat = await readChatRequest(req, twigg, { namespace: namespace("users", user.id), tools }); }
+  catch (e) { if (e instanceof ChatRequestError) return e.toResponse(); throw e; }
+  const run = twigg.responses.runToolsByExternalId(chat.id, { ...chat.request, model: "claude-sonnet-5-5" });
+  return toUIMessageStreamResponse(run, { chat, waitUntil: after });
+}
+// page (server): const messages = await loadUIMessages(twigg, id, { namespace: namespace("users", user.id), tools });
+// client: useChat({ id, messages, transport: new DefaultChatTransport({ api: "/api/chat", prepareSendMessagesRequest: twiggRequest }), sendAutomaticallyWhen: twiggSendAutomaticallyWhen })
+```
+
+Rules:
+- Do not store messages yourself, do not send history, do not call saveChat/onFinish persistence. Twigg holds the chat.
+- `id` is useChat's chat id; Twigg creates the chat on its first message.
+- `namespace` is required by `readChatRequest`, `stopChat`, `isChatRunning` and `resumeUIMessageStream`, and should be passed to `loadUIMessages`: chat ids come from the browser, and the namespace is what keeps users apart. Build it with `namespace("users", user.id)` from your auth, never from client input.
+- Pass the same `tools` to `readChatRequest`, `loadUIMessages` and `resumeUIMessageStream`.
+- Regenerate/edit only the latest message (show the buttons on the last message only).
+- Tools are `tool()` from `@twigg/sdk` (`input` Zod 4.2+ or `inputSchema` JSON Schema, `run`, optional `needsApproval`). A tool without `run` is answered in the browser (`addToolOutput`); approvals with `addToolApprovalResponse`. Use `sendAutomaticallyWhen: twiggSendAutomaticallyWhen` (not the AI SDK's `lastAssistantMessageIsComplete...` helpers, which stall on steps mixing server and browser tools).
+- Stop: a `DELETE /api/chat/[id]/stream` route calling `stopChat(twigg, id, { namespace })`; the Stop button calls it. useChat's `stop()` alone leaves the turn running and billed.
+- Resume after reload: on the page, `const resume = await isChatRunning(twigg, id, { namespace })` before loading messages; pass `resume` to useChat and the messages through `dropRunningAnswer` when it is true; `GET /api/chat/[id]/stream` returns `resumeUIMessageStream(twigg, id, { namespace, tools })`.
+- Existing chats from your own DB: `importUIMessages(twigg, id, messages)` before the first Twigg turn (only writes to an empty chat).
+- Chat list: `listChats(twigg, { namespace, limit })`. Namespaces: `namespace("users", user.id)`.
+
+## Provider
+
+```ts
+import { twigg } from "@twigg/ai-sdk/provider";
+await generateText({ model: twigg("gpt-6-luna", { chatId: "job-42", chat: { namespace: "jobs" } }), prompt: "..." });
+```
+- `chatId` is your id (external), or per call `providerOptions: { twigg: { chatId } }`. Only messages after the last assistant message are sent; Twigg has the rest.
+- Cost: `providerMetadata.twigg.cost`. Structured output, toolChoice, reasoning, tool approvals and ToolLoopAgent work. temperature/topP/seed/stopSequences are ignored with a warning.
+
+## Links
+
+- README: https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/tree/main/packages/ai-sdk
+- Example (Vercel's persistence example, no database): https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/tree/main/examples/no-database
+- Twigg models: https://twigg.ai/models

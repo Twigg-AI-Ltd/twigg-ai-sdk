@@ -4,56 +4,49 @@ Category: **AI SDK** (Showcase, if that tag exists). Copy is a draft for Matti t
 
 ---
 
-**Title:** useChat without a chat store: a Twigg provider for the AI SDK
+**Title:** useChat with no database: Twigg for the AI SDK
 
-Hi all. We've published `@twigg/ai-sdk`, a provider that moves the conversation behind `useChat`
-off your database and onto Twigg.
+Hi all. We've published `@twigg/ai-sdk`, which moves the conversation behind `useChat` off your
+database and onto Twigg.
 
 **The problem.** The [persistence guide](https://ai-sdk.dev/docs/ai-sdk-ui/chatbot-message-persistence)
 leaves storage to you, which is the right call for a toolkit. In practice that means a messages
-table, `createChat` / `loadChat` / `saveChat`, server-side message ids, validation of stored tool
-parts, and later, trimming when a long chat no longer fits the context window. If you want
-to switch models halfway through a chat, you also own converting the history between providers.
+table, `createChat` / `loadChat` / `saveChat`, server-side message ids, Redis for resumable
+streams, and later, trimming when a long chat no longer fits the context window. Switching models
+halfway through a chat means converting the history between providers too.
 
-**What the provider does.** Twigg stores the conversation, including tool calls and their
-results, and assembles the context for whichever model answers each turn:
-
-```ts
-const result = streamText({
-  model: twigg("claude-sonnet-5-5", { externalId: id }), // useChat's id; created on first use
-  messages: await convertToModelMessages([message]),
-  tools,
-});
-```
-
-And on page load:
+**What it does.** Twigg stores the conversation (tool calls and results included), runs the
+model, assembles and compacts the context, and records each turn's cost. Your route:
 
 ```ts
-const messages = await loadChat({ externalId: id }); // UIMessage[] for useChat
+const chat = await readChatRequest(req, twigg); // the new message, a regenerate or an edit
+const run = twigg.responses.runToolsByExternalId(chat.id, { ...chat.request, model, tools });
+return toUIMessageStreamResponse(run, { messageId: chat.replyId });
 ```
 
-That's the whole store: no `saveChat`, no schema, no `onEnd` write. Switching to `gpt-6-luna` or
-`gemini-3.1-flash-lite` on the next message keeps the full conversation, and each step's
-`providerMetadata.twigg.cost` tells you what the turn cost.
+On page load, `loadUIMessages(twigg, id)` returns the chat as `UIMessage[]`. On the client,
+`prepareSendMessagesRequest: twiggRequest` sends only the new message. No `saveChat`, no schema,
+no Redis: a reload mid-answer resumes from Twigg, and the next message can go to a different
+model with the whole conversation intact.
 
-**Example app.** A Next.js chat with tools, image uploads, a model switcher and a chat list,
-with no database: [link to repo / deployed demo].
+**The demo** is the AI SDK's own Next.js persistence example, with its chat store and Redis
+deleted: [link to repo / deployed demo]. For AI SDK Core and agents there is also a provider
+(`@twigg/ai-sdk/provider`), so `generateText` and `ToolLoopAgent` keep their memory on Twigg.
 
-**What it doesn't do yet.** `regenerate()` adds a new turn instead of replacing the last answer;
-sampling settings like `temperature` are ignored with a warning; `loadChat` returns text, not
-images, for past messages.
+**What it doesn't do yet.** Regenerate and edit reach the latest message only; a resumed answer
+arrives whole rather than streaming; sampling settings like `temperature` are ignored with a
+warning.
 
-It's on npm as `@twigg/ai-sdk` and works with AI SDK 7 (`streamText`, `generateText`,
-`ToolLoopAgent`, `useChat`). Feedback welcome, especially from anyone who has built chat
-persistence themselves: what did we miss?
+It's on npm as `@twigg/ai-sdk` and works with AI SDK 7. Feedback welcome, especially from anyone
+who has built chat persistence themselves: what did we miss?
 
 ---
 
 ## Short version (X / LinkedIn / Bluesky)
 
 useChat keeps your chat in React state, and the persistence guide leaves the database to you.
-`@twigg/ai-sdk` stores the conversation on Twigg instead: no messages table, any model per
-turn, cost per turn. Next.js example with tools and a model switcher: [link]
+`@twigg/ai-sdk` stores it on Twigg instead: no messages table, no Redis, any model per turn,
+cost per turn. Vercel's own persistence example, minus the database: [link]
 
 ## Where to post
 
