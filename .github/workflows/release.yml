@@ -1,0 +1,51 @@
+name: Release
+
+# A `v<version>` tag publishes @twigg/ai-sdk to npm with trusted publishing (OIDC), so no token is
+# stored anywhere. The tag must match the package's version, and a version already on npm is
+# skipped, so a re-run after a partial failure is safe.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm -r check
+
+      - name: Check the tag matches the version
+        run: |
+          version=$(node -p "require('./packages/ai-sdk/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::packages/ai-sdk is $version but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+      - name: Publish
+        working-directory: packages/ai-sdk
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm, skipping"
+            exit 0
+          fi
+          mkdir -p ../../release
+          tarball=$(pnpm pack --pack-destination ../../release | tail -n 1)
+          npm publish "$tarball" --access public --provenance

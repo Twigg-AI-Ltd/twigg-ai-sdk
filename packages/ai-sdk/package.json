@@ -37,6 +37,14 @@
     "agents"
   ],
   "homepage": "https://twigg.ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Twigg-AI-Ltd/twigg-ai-sdk.git",
+    "directory": "packages/ai-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/Twigg-AI-Ltd/twigg-ai-sdk/issues"
+  },
   "engines": {
     "node": ">=20"
   },
