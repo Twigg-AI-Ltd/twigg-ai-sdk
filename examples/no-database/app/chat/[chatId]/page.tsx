@@ -30,13 +30,26 @@ export default async function Page(props: {
 
   return (
     <div>
-      <ul>
-        {recentChats.map(chat => (
-          <li key={chat.id}>
-            <Link href={`/chat/${chat.id}`}>{chat.id}</Link>
-          </li>
-        ))}
-      </ul>
+      {recentChats.length > 0 && (
+        <nav className="p-4 text-sm">
+          <div className="mb-1 font-semibold">Recent chats</div>
+          <ul>
+            {recentChats.map(chat => (
+              <li key={chat.id}>
+                <Link
+                  href={`/chat/${chat.id}`}
+                  className={chat.id === chatId ? 'font-semibold' : 'text-gray-600 hover:underline'}
+                >
+                  {chat.title ?? 'New chat'}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <Link href="/" className="text-blue-600 hover:underline">
+            + New chat
+          </Link>
+        </nav>
+      )}
       <Chat chatData={{ id: chatId, messages }} resume={resume} />
     </div>
   );

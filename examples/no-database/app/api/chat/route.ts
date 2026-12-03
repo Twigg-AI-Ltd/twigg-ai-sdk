@@ -19,10 +19,13 @@ export async function POST(req: Request) {
     throw error;
   }
 
-  const run = twigg.responses.runToolsByExternalId(
-    chat.id,
-    { ...chat.request, model: 'gpt-6-luna' },
-  );
+  // The first message names the chat (`chat` only applies when Twigg creates it).
+  const title = chat.message.parts.find(part => part.type === 'text')?.text.slice(0, 60);
+  const run = twigg.responses.runToolsByExternalId(chat.id, {
+    ...chat.request,
+    chat: { ...chat.request.chat, title },
+    model: 'gpt-6-luna',
+  });
 
   return toUIMessageStreamResponse(run, {
     chat,
