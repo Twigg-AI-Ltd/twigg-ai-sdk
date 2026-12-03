@@ -5,6 +5,12 @@ persistence, server-side rendering and resumable streams), with [Twigg](https://
 of its chat store and Redis. Same UI, same `useChat`. The app keeps nothing: Twigg stores every
 message, assembles the context for the model, and knows which turn is still running.
 
+Deploy your own (it asks for a `TWIGG_API_KEY`, nothing else):
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FTwigg-AI-Ltd%2Ftwigg-ai-sdk&root-directory=examples%2Fno-database&project-name=twigg-chat&repository-name=twigg-chat&env=TWIGG_API_KEY&envDescription=Your%20Twigg%20API%20key&envLink=https%3A%2F%2Ftwigg.ai)
+
+Or run it locally:
+
 ```bash
 cp .env.example .env.local   # add your TWIGG_API_KEY
 pnpm install
