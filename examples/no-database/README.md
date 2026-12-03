@@ -21,6 +21,8 @@ Open http://localhost:3000, send a few messages, reload the page, open the chat 
 
 ## What changed
 
+The line-by-line diffs, file by file, are in [COMPARISON.md](COMPARISON.md).
+
 | Upstream | Here |
 | --- | --- |
 | `util/chat-store.ts`: `createChat`, `readChat`, `saveChat`, `appendMessageToChat`, JSON files in `.chats/` | deleted. `util/twigg.ts` makes the Twigg client and the visitor's namespace |
